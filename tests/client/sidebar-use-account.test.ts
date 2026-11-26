@@ -25,7 +25,8 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { sidebarCurrentTarget, type SidebarTarget } from "../../src/client/page-state";
+import { sidebarCurrentTarget, sidebarTargetsOf, type SidebarTarget } from "../../src/client/page-state";
+import type { VendorUsageStatus } from "../../src/client/usage-contract";
 import { DEFAULT_FRESH_TTL_MS, isLastUsedFresh } from "../../src/core/last-used";
 
 /** 两个账号的轮播清单（顺序 = `status.accounts` 的顺序 = 配置里的数组顺序）。 */
@@ -33,6 +34,23 @@ const TARGETS: readonly SidebarTarget[] = [
   { vendor: "opendesign", ref: "ACC_FIRST" },
   { vendor: "opendesign", ref: "ACC_SECOND" },
 ];
+
+describe("侧边栏目标清单排除失效账号", () => {
+  it("已失效账号不进入清单，最近使用命中失效账号时退回有效账号", () => {
+    const status = {
+      vendor: "opendesign",
+      accounts: [
+        { ref: "ACC_DEAD", label: "Dead", configured: true, active: false, effective: false, invalid: true },
+        { ref: "ACC_LIVE", label: "Live", configured: true, active: false, effective: false },
+      ],
+      failures: [],
+    } as unknown as VendorUsageStatus;
+    const targets = sidebarTargetsOf(["opendesign"], { opendesign: status }, { keys: [], configured: false });
+
+    expect(targets).toEqual([{ vendor: "opendesign", ref: "ACC_LIVE" }]);
+    expect(sidebarCurrentTarget(targets, { vendor: "opendesign", account: "ACC_DEAD", at: 1_000_000 }, 1_000_000)?.ref).toBe("ACC_LIVE");
+  });
+});
 
 describe("侧边栏跟随最近请求的账号", () => {
   it("**没有最近使用记录时显示清单第一个**", () => {

@@ -760,6 +760,8 @@ export function sidebarTargetsOf(
       // 渲染不了的坏行与非已配置账号都跳过（前者让渲染崩，后者没有额度可看）。
       if (typeof account !== "object" || account === null) continue;
       if (account.configured !== true) continue;
+      // 已失效账号仍保留在账户列表供用户充值/换号，但不参与侧边栏选择。
+      if (account.invalid === true) continue;
       if (!sidebarIncludesAccount(selection.configured, selection.keys, vendor, account.ref)) continue;
       targets.push({ vendor, ref: account.ref });
     }

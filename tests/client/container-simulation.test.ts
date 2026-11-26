@@ -674,7 +674,7 @@ describe("侧边栏卡片容器仿真", () => {
     host.emitDocumentUpdated();
     await settleSim(mini);
     expect(cardView.tree()).not.toBeNull();
-    expect(textsOfSim(cardView.tree()).join(" ")).toContain("还没有请求经过这个账号");
+    expect(textsOfSim(cardView.tree()).join(" ")).toContain("暂无已配置账号");
     // 第一拍就会读这一家（账号级轮播只开了一家，建清单的那次读也是它）。
     expect(host.statusCalls).toContain("commandcode");
     const afterOpen = host.statusCalls.length;
@@ -700,6 +700,31 @@ describe("侧边栏卡片容器仿真", () => {
     await settleSim(mini);
     expect(host.statusCalls).toHaveLength(afterClose);
     vi.useRealTimers();
+  });
+
+  it("暖缓存已知全部失效时，首帧直接显示暂无可用账号", async () => {
+    const mini = await runtime();
+    await freshSeams();
+    const { noteSidebarSnapshots, noteSidebarStatuses } = await import("../../src/client/seams");
+    const { VENDORS } = await import("../../src/client/shell");
+    noteSidebarSnapshots(VENDORS, [{ ns: "llm-commandcode", row: "llm-commandcode", value: { showSidebarQuota: true }, revision: 1 }]);
+    noteSidebarStatuses({
+      commandcode: {
+        vendor: "commandcode",
+        accounts: [{ ref: "dead", label: "失效账号", configured: true, active: false, effective: false, invalid: true }],
+        failures: [],
+      } as never,
+    });
+    const host = fakeHost(mini, { commandcodeToggle: true });
+    const { card } = await applyLikeHost(host);
+    const cardView = mini.mount(card);
+
+    // 异步重读之前的第一帧就必须是正确空态。
+    expect(textsOfSim(cardView.tree()).join(" ")).toContain("暂无可用账号");
+    expect(textsOfSim(cardView.tree()).join(" ")).not.toContain("还没有请求经过这个账号");
+    expect(textsOfSim(cardView.tree()).join(" ")).not.toContain("失效账号 LLM");
+    await settleSim(mini);
+    cardView.unmount();
   });
 
   it("侧边栏卡片用量刷新间隔跟随 quotaRefreshMinutes（分钟）设置，而不是写死 60s", async () => {

@@ -431,7 +431,7 @@ export function canSelectPanel(ctx: ClientSeamContext): boolean {
  * `namespace.status(vendor)` 给出的是信封，于是
  *   - `status.capabilities` 为 undefined → 页面渲染期抛错 → 整段设置页变空白；
  *   - `status.failures` 为 undefined → 侧边栏额度读口在 `.length` 上抛错 →
- *     状态从未更新，界面停在初始空态，显示「还没有请求经过这个账号」——**谎报**。
+ *     状态从未更新，界面停在初始空态，显示「正在读取账号信息」——**谎报**。
  * 两个症状都源于同一个「把信封当载荷」。
  * @param result - 远程调用的原始返回值（通常是一个 Promise）。
  * @returns 载荷；调用失败或形状不认识时为 `undefined`（调用方一律按「远程不可用」降级）。
@@ -2690,9 +2690,24 @@ export function createSidebarCardView(options: {
     // 两者都要有缓存，首帧才不会空白（2026-10-19：lastUsed 与 statuses 都加了缓存，
     // 但首帧仍显示「还没有请求」—— 漏的就是这一个）。
     const [view, setView] = useState<{ status?: VendorUsageStatus; failure?: string; stale: boolean }>(() => {
-      const target0 = sidebarCurrentTarget(sidebarTargetsOf(sidebarVendorList(), sidebarStatuses(), { keys: sidebarAccountKeys(), configured: sidebarSelectionConfigured() }), sidebarLastUsed());
-      const cached = target0 === undefined ? undefined : sidebarStatuses()[target0.vendor];
-      return cached === undefined ? { stale: false } : { status: cached, stale: true };
+      const cachedStatuses = sidebarStatuses();
+      const vendors0 = sidebarVendorList();
+      const target0 = sidebarCurrentTarget(sidebarTargetsOf(vendors0, cachedStatuses, { keys: sidebarAccountKeys(), configured: sidebarSelectionConfigured() }), sidebarLastUsed());
+      if (target0 !== undefined) {
+        const cached = cachedStatuses[target0.vendor];
+        return cached === undefined ? { stale: false } : { status: cached, stale: true };
+      }
+      // 全部失效时 targets 为空，但缓存仍应供首帧识别「暂无可用账号」；不能丢成
+      // status=undefined，否则异步重读前会误显示读取中/无请求。
+      for (const vendor of vendors0) {
+        const cached = cachedStatuses[vendor];
+        const rows = Array.isArray(cached?.accounts) ? cached.accounts : [];
+        const configured = rows.filter((account) => typeof account === "object" && account !== null && account.configured === true);
+        if (configured.length > 0 && configured.every((account) => account.invalid === true)) {
+          return { status: cached, stale: true };
+        }
+      }
+      return { stale: false };
     });
     // 渲染期间不重读的两个可变值（引用：不触发渲染，只在读取/排程时被读）。
     const inFlight = useRef(false);
@@ -2787,7 +2802,7 @@ export function createSidebarCardView(options: {
       if (inFlight.current) return;
       const usage = usageNamespace(ctx);
       if (usage === undefined) {
-        // 远程面还没挂上是一次**失败**，不是「还没有请求经过这个账号」—— 静默返回会让卡片
+        // 远程面还没挂上是一次**失败**，不是「正在读取账号信息」—— 静默返回会让卡片
         // 一直停在谎报的空态上（这正是本机实测看到的症状）。
         failures.current += 1;
         setView((current) => ({

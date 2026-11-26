@@ -73,8 +73,8 @@ export interface SidebarCardProps {
   /**
    * 最近一次读取的失败原因（宿主给出的可读文本）；读取正常时为 `undefined`。
    *
-   * 存在的理由是把「读失败」和「没有请求」分开：两者都表现为没有额度数字，但成因
-   * 完全相反 —— 把一次瞬时故障显示成「还没有请求经过这个账号」是谎报（参考实现的
+   * 存在的理由是把「读失败」和「读取中/无账号」分开：两者都表现为没有额度数字，但成因
+   * 完全相反 —— 把一次瞬时故障显示成「正在读取账号信息」是谎报（参考实现的
    * 用量胶囊在失败时给的是失败提示 + 「上次数据」，不是空态）。
    */
   failure?: string;
@@ -127,8 +127,11 @@ export function SidebarCard(props: SidebarCardProps): ReactElement {
   // 收敛成「没有生效账号」。
   const effective = status?.effective ?? undefined;
   // `accounts` 是跨边界传输的数组：存在但**不是数组**时 `.find` 一样会抛（旧宿主、
-  // 半成品载荷），而这是侧边栏的渲染路径 —— 抛了整块卡片变空白。收敛成空数组。
-  const rows: readonly AccountUsageStatus[] = Array.isArray(status?.accounts) ? status.accounts : [];
+  // 半成品载荷），而这是侧边栏的渲染路径 —— 抛了整块卡片变空白。收敛成空数组，
+  // 并逐项剔除 null/非对象坏行，避免后续 filter/find 再次抛错。
+  const rows: readonly AccountUsageStatus[] = (Array.isArray(status?.accounts) ? status.accounts : []).filter(
+    (account): account is AccountUsageStatus => typeof account === "object" && account !== null,
+  );
   /*
    * **这份读数是不是目标厂商的**（2026-11-10 修账号/厂商错配）。
    *
@@ -148,11 +151,11 @@ export function SidebarCard(props: SidebarCardProps): ReactElement {
   const wantedRow =
     props.accountRef === undefined || !vendorMatches
       ? undefined
-      : rows.find((account) => account.ref === props.accountRef);
+      : rows.find((account) => account.ref === props.accountRef && account.configured === true && account.invalid !== true);
   const effectiveRow =
     effective === undefined || !vendorMatches
       ? undefined
-      : rows.find((account) => account.ref === effective.ref);
+      : rows.find((account) => account.ref === effective.ref && account.configured === true && account.invalid !== true);
   // 还没有请求时 effective 可能为空，但用户已经指定/自动选中了当前账号：优先显示它。
   /*
    * 读数与目标厂商不一致时**不再**做那几级「退到某个账号」的猜测 —— 那些兜底值全都
@@ -161,11 +164,25 @@ export function SidebarCard(props: SidebarCardProps): ReactElement {
   const currentRow = vendorMatches
     ? wantedRow ??
       effectiveRow ??
-      rows.find((account) => account.active === true) ??
-      rows.find((account) => account.effective === true) ??
-      rows.find((account) => account.configured === true)
+      rows.find((account) => account.active === true && account.configured === true && account.invalid !== true) ??
+      rows.find((account) => account.effective === true && account.configured === true && account.invalid !== true) ??
+      rows.find((account) => account.configured === true && account.invalid !== true)
     : undefined;
   const hasData = status !== undefined && currentRow !== undefined;
+  const configuredRows = rows.filter((account) => account.configured === true);
+  const allConfiguredInvalid = vendorMatches && configuredRows.length > 0 && configuredRows.every((account) => account.invalid === true);
+  const emptyState = !vendorMatches || status === undefined
+    ? "loading"
+    : configuredRows.length === 0
+      ? "no-account"
+      : allConfiguredInvalid
+        ? "no-valid-account"
+        : undefined;
+  const emptyNote = emptyState === "loading"
+    ? createElement("p", { key: "loading", "data-sidebar-empty": "loading", className: CSS_CLASS.empty }, t("sidebar.loading"))
+    : emptyState === "no-valid-account"
+      ? createElement("p", { key: "no-valid-account", "data-sidebar-empty": "no-valid-account", className: CSS_CLASS.empty }, t("sidebar.noValidAccount"))
+      : createElement("p", { key: "no-account", "data-sidebar-empty": "no-account", className: CSS_CLASS.empty }, t("sidebar.noAccount"));
 
   return createElement(
     // 外壳只负责「有多宽」：宿主侧边栏收起时这个槽位只有 ~35px，整张卡片放不下（会向左溢出
@@ -237,8 +254,12 @@ export function SidebarCard(props: SidebarCardProps): ReactElement {
             // 没有可显示的数据：失败时说失败（附上一次数据标记），什么都没发生过时才说
             // 「还没有请求」—— 前者是故障，后者是空态，混为一谈就是谎报。
             props.failure === undefined
-              ? createElement("p", { key: "empty", "data-sidebar-empty": "true", className: CSS_CLASS.empty }, t("sidebar.noRequest"))
-              : failureNote(props),
+              ? [emptyNote]
+              : [
+                  // 全部失效是账号状态本身，失败只是这次读取没成功；先说明状态，再附原因。
+                  ...(allConfiguredInvalid ? [emptyNote] : []),
+                  failureNote(props),
+                ],
           ]),
       currentRow?.quotaStale === true
         ? createElement("small", { "data-quota-stale": currentRow.ref, className: CSS_CLASS.note }, t("usage.stale"))
@@ -400,7 +421,7 @@ function sidebarMeter(t: (key: string) => string, window: QuotaWindow): ReactEle
  */
 function failureNote(props: SidebarCardProps): ReactElement {
   const { t } = props;
-  const detail = props.failure ?? "";
+  const detail = sidebarFailureDetail(props);
   return createElement(
     "p",
     {
@@ -415,9 +436,31 @@ function failureNote(props: SidebarCardProps): ReactElement {
   );
 }
 
+/** 失效账号的名称/ref 只允许出现在账户列表，不进入侧边栏失败详情。 */
+function sidebarFailureDetail(props: SidebarCardProps): string {
+  let detail = props.failure ?? "";
+  const status = props.status;
+  if (status === undefined || (props.accountVendor !== undefined && status.vendor !== props.accountVendor)) return "";
+  const rows = Array.isArray(status.accounts) ? status.accounts : [];
+  for (const account of rows) {
+    if (typeof account !== "object" || account === null || account.invalid !== true) continue;
+    if (account.label !== "") detail = detail.replaceAll(`"${account.label}"`, `"${props.t("account.invalid")}"`);
+    if (account.ref !== "") detail = detail.replaceAll(account.ref, props.t("account.invalid"));
+  }
+  return detail;
+}
+
 /** 卡片标题：只显示当前账号名称；没有账号时用页面名兜底。 */
 function titleOf(props: SidebarCardProps, row: AccountUsageStatus | undefined): string {
-  const account = row === undefined ? (props.status?.effective?.ref ?? "") : row.label;
+  if (props.accountVendor !== undefined && props.status?.vendor !== props.accountVendor) return props.t("nav");
+  const effective = props.status?.effective ?? undefined;
+  const statusRows = Array.isArray(props.status?.accounts)
+    ? props.status.accounts.filter((account): account is AccountUsageStatus => typeof account === "object" && account !== null)
+    : [];
+  const effectiveRow = effective === undefined
+    ? undefined
+    : statusRows.find((account) => account.ref === effective.ref && account.configured === true && account.invalid !== true);
+  const account = row?.label ?? effectiveRow?.label ?? "";
   return account === "" ? props.t("nav") : account;
 }
 

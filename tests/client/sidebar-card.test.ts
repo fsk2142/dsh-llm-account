@@ -253,18 +253,18 @@ it("侧边栏只显示当前账号名称，不再标注「已指定/生效」或
 });
 
 it("没有请求过时显示占位，而不是 0%", () => {
-  // 状态还没读到。
+  // 状态还没读到：这是读取中，不是「没有请求」。
   const unknown = renderCard(undefined);
   expect(elementsOf(unknown).some((element) => element.props["data-sidebar-empty"] !== undefined)).toBe(true);
-  expect(textsOf(unknown)).toContain(dictionaryOf("zh")("sidebar.noRequest"));
-  expect(textsOf(unknown).join(" ")).not.toMatch(/\b0\b/);
+  expect(textsOf(unknown)).toContain(dictionaryOf("zh")("sidebar.loading"));
+  expect(textsOf(unknown).join(" ")).not.toMatch(/\b0\b/u);
 
   // 读到了状态但还没有任何一次请求 → 显示已配置账号和空额度占位，而不是纯文字或 0。
   const noRequest = renderCard(statusOf({ accounts: [row("a")] }));
   expect(textsOf(noRequest).join(" ")).toContain("a");
   // 没有读数时按厂商的常规档位画占位（一列一档），但填充条一条都不画。
   expect(elementsOf(noRequest).filter((element) => element.props["data-sidebar-window"] !== undefined).length).toBeGreaterThan(0);
-  expect(textsOf(noRequest).join(" ")).not.toMatch(/\b0\b/);
+  expect(textsOf(noRequest).join(" ")).not.toMatch(/\b0\b/u);
 });
 
 it("额度字段缺失时不渲染成 0（条不填色、重置写未知）", () => {
@@ -398,13 +398,109 @@ it("开关只读已存储的设置文档：草稿把开关拨开也不算", () =
   expect(sidebarVendorOf(VENDORS, stored.snapshots)?.ns).toBe("llm-commandcode");
 });
 
+it("失效账号不参与卡片回退；全部失效时显示暂无可用账号", () => {
+  const mixed = statusOf({
+    accounts: [
+      row("dead", { label: "失效账号", invalid: true }),
+      row("live", { label: "有效账号" }),
+    ],
+  });
+  const mixedTree = SidebarCard({ t: dictionaryOf("zh"), status: mixed, onOpen: vi.fn() });
+  expect(textsOf(mixedTree).join(" ")).toContain("有效账号");
+  expect(textsOf(mixedTree).join(" ")).not.toContain("失效账号");
+
+  const allDead = statusOf({ accounts: [row("dead", { label: "失效账号", invalid: true })] });
+  const deadTree = SidebarCard({ t: dictionaryOf("zh"), status: allDead, onOpen: vi.fn() });
+  expect(textsOf(deadTree).join(" ")).toContain("暂无可用账号");
+  expect(textsOf(deadTree).join(" ")).not.toContain("还没有请求经过这个账号");
+  expect(textsOf(deadTree).join(" ")).not.toContain("失效账号 LLM");
+});
+
+it("账号数组里的坏行不会让整张卡片崩溃", () => {
+  const status = statusOf({ accounts: [row("ok", { label: "正常账号" }), null] as never });
+  expect(() => renderCard(status)).not.toThrow();
+  expect(textsOf(renderCard(status)).join(" ")).toContain("正常账号");
+});
+
+it("失效 ref、effective、active 都不会覆盖有效账号，标题与 aria 也不泄露失效账号", () => {
+  const status = statusOf({
+    effective: { ref: "dead", at: 1 },
+    accounts: [
+      row("dead", { label: "失效账号", invalid: true, active: true, effective: true }),
+      row("live", { label: "有效账号" }),
+    ],
+  });
+  const tree = SidebarCard({
+    t: dictionaryOf("zh"),
+    status,
+    accountRef: "dead",
+    accountVendor: "commandcode",
+    onOpen: vi.fn(),
+  });
+  const text = textsOf(tree).join(" ");
+  expect(text).toContain("有效账号");
+  expect(text).not.toContain("失效账号");
+  const button = elementsOf(tree).find((element) => element.props["data-sidebar-whole"] === "true")!;
+  expect(button.props["aria-label"]).not.toContain("失效账号");
+});
+
+it("错厂商读数带 effective 或全失效时，不显示别家标题也不误报全部失效", () => {
+  const stale = statusOf({
+    vendor: "commandcode",
+    effective: { ref: "dead", at: 1 },
+    accounts: [row("dead", { label: "别家失效账号", invalid: true })],
+  });
+  const tree = SidebarCard({
+    t: dictionaryOf("zh"),
+    status: stale,
+    accountRef: "oc-live",
+    accountVendor: "dsh-opencode-go",
+    vendorLabelKey: "vendor.opencodeGo",
+    onOpen: vi.fn(),
+  });
+  const text = textsOf(tree).join(" ");
+  expect(text).not.toContain("别家失效账号");
+  expect(text).not.toContain("暂无可用账号");
+  expect(text).toContain("正在读取账号信息");
+});
+
+it("侧边栏失败详情不泄露失效账号名称或 ref", () => {
+  const status = statusOf({ accounts: [row("dead-ref", { label: "私密失效账号", invalid: true })] });
+  const tree = SidebarCard({
+    t: dictionaryOf("zh"),
+    status,
+    failure: 'quota: commandcode "私密失效账号" read failed (dead-ref)',
+    onOpen: vi.fn(),
+  });
+  const text = textsOf(tree).join(" ");
+  expect(text).toContain("用量读取失败");
+  expect(text).not.toContain("私密失效账号");
+  expect(text).not.toContain("dead-ref");
+});
+
+it("已配置账号全失效时，未配置的 active/effective 行也不能顶上来", () => {
+  const status = statusOf({
+    accounts: [
+      row("dead", { label: "失效账号", invalid: true }),
+      row("unconfigured-active", { label: "未配置活跃账号", configured: false, active: true }),
+      row("unconfigured-effective", { label: "未配置生效账号", configured: false, effective: true }),
+    ],
+  });
+  const tree = SidebarCard({ t: dictionaryOf("zh"), status, onOpen: vi.fn() });
+  const text = textsOf(tree).join(" ");
+  expect(text).toContain("暂无可用账号");
+  expect(text).not.toContain("未配置活跃账号");
+  expect(text).not.toContain("未配置生效账号");
+  expect(text).not.toContain("失效账号 LLM");
+});
+
 it("accounts 不是数组时也不崩（跨边界的半成品载荷）", () => {
   // 与上一条同类：`status.accounts` 存在但不是数组时，旧写法的 `.find` 一样会抛，
   // 而这是侧边栏的渲染路径 —— 抛了整块卡片变空白。收敛成空数组后走的是空态文案。
   for (const bad of [null, undefined, {}, "nope", 42]) {
     const status = statusOf({ accounts: bad as never });
     expect(() => renderCard(status)).not.toThrow();
-    expect(textsOf(renderCard(status)).join(" ")).toContain("还没有请求经过这个账号");
+    expect(textsOf(renderCard(status)).join(" ")).toContain(dictionaryOf("zh")("sidebar.noAccount"));
   }
 });
 

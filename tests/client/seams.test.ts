@@ -58,7 +58,7 @@ const CAPABILITIES: VendorCapabilities = {
  * `{ ok: false, error }`），宿主侧失败**不 reject**。这不是 settings 一处的问题——
  * status / accounts 同样返回信封。实测（桌面端 0.2.1-rc.2）把信封当载荷的
  * 两个后果：页面渲染期抛错整段变空白；侧边栏额度在 `failures.length` 上抛错、
- * 停在初始空态谎报「还没有请求经过这个账号」。
+ * 停在初始空态谎报「正在读取账号信息」。
  */
 describe("usage 远程面拆信封", () => {
   const status = {
