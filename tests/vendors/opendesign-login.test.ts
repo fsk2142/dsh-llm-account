@@ -560,6 +560,13 @@ it("**无扩展名的 `vela`**（npm 也会生成）→ 同样走 shell", () => 
   expect(command).toBe('"C:\\npm\\vela"');
 });
 
+it("Windows 无扩展名路径优先选择同目录 npm .cmd shim", () => {
+  const { command, options } = spawnOptionsFor("C:\\npm\\vela", "win32", (candidate) => candidate === "C:\\npm\\vela.cmd");
+  expect(command).toBe('"C:\\npm\\vela.cmd"');
+  expect(options.shell).toBe(true);
+  expect(options.windowsVerbatimArguments).toBe(true);
+});
+
 it("含空格的路径也加引号（用户名带空格时必现）", () => {
   const { command } = spawnOptionsFor("C:\\Users\\Some Name\\vela.cmd", "win32");
   expect(command.startsWith('"')).toBe(true);

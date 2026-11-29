@@ -11,7 +11,7 @@
  *
  * 这不是靠记性维持的：这里把「文档里不许出现哪些命令」变成断言。
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -27,6 +27,26 @@ const root = join(import.meta.dirname, "..", "..");
 function doc(relative: string): string {
   return readFileSync(join(root, relative), "utf8");
 }
+
+describe("发版脚本的门禁与仓库卫生", () => {
+  const release = doc("scripts/release.mjs");
+
+  it("发版前检查末尾换行，且必须早于写版本号", () => {
+    const checkAt = release.indexOf('run(["node", "scripts/check-final-newline.mjs"]');
+    const writeAt = release.indexOf('run(["node", "scripts/next-version.mjs", "--write"])');
+    expect(checkAt).toBeGreaterThanOrEqual(0);
+    expect(writeAt).toBeGreaterThanOrEqual(0);
+    expect(checkAt).toBeLessThan(writeAt);
+  });
+
+  it("发版前跑 TypeScript 类型检查", () => {
+    expect(release).toMatch(/tsc\s+--noEmit/u);
+  });
+
+  it("根目录没有 PowerShell 重定向残留 $null", () => {
+    expect(existsSync(join(root, "$null"))).toBe(false);
+  });
+});
 
 describe("docs/RELEASING.md 不教危险操作（V55-02）", () => {
   /** 手工发版章节（存在时才有意义）。 */

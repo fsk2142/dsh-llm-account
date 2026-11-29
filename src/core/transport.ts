@@ -240,6 +240,8 @@ export async function* runStream<T>(
  * 构造时记下截止时刻，每次 `remainingMs()` 返回剩余，各阶段用它当预算。
  */
 export class RequestDeadline {
+  /** 构造时注入的时钟；deadline 的创建与剩余时间计算共用。 */
+  private readonly now: () => number;
   /** 截止时刻（epoch 毫秒）。 */
   private readonly deadlineAt: number;
 
@@ -260,7 +262,8 @@ export class RequestDeadline {
    * @param now - 时钟注入点；缺省 `Date.now`。
    */
   constructor(budgetMs: number, now: () => number = Date.now) {
-    this.deadlineAt = now() + Math.max(1, budgetMs);
+    this.now = now;
+    this.deadlineAt = this.now() + Math.max(1, budgetMs);
   }
 
   /**
@@ -272,7 +275,7 @@ export class RequestDeadline {
    * @returns 剩余毫秒（至少 1）。
    */
   remainingMs(): number {
-    return Math.max(1, this.deadlineAt - Date.now());
+    return Math.max(1, this.deadlineAt - this.now());
   }
 
   /**

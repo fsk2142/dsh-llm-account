@@ -276,9 +276,15 @@ export function createUsageLedger(directory: string, now: () => number = Date.no
    * 那一侧的隔离由系统 ACL 负责 —— 但传它不会报错，也不需要平台分支。
    */
   const ensureDirectory = async (): Promise<void> => {
-    // `mode` 只在**创建**时生效；已存在的目录不会被改权限（那是用户的目录，不该我们动）。
-    ready ??= mkdir(directory, { recursive: true, mode: 0o700 }).then(() => undefined);
-    await ready;
+    try {
+      // `mode` 只在**创建**时生效；已存在的目录不会被改权限（那是用户的目录，不该我们动）。
+      ready ??= mkdir(directory, { recursive: true, mode: 0o700 }).then(() => undefined);
+      await ready;
+    } catch (error) {
+      // 瞬时失败不能把拒绝的 Promise 永久缓存；下一次 record/read 必须重新尝试建目录。
+      ready = undefined;
+      throw error;
+    }
   };
 
   const pathOf = (at: number): string => join(directory, fileNameOf(at));
@@ -327,28 +333,37 @@ export function createUsageLedger(directory: string, now: () => number = Date.no
       // 且部分数据丢失（2026-10-20 审计）。
       //
       // 仍然**保留文件本身、只清空内容**：删文件这类破坏性操作更大，且与并发写更容易撞上。
-      writeChain = writeChain.then(async () => {
-        await ensureDirectory();
-        let names: string[];
+      const clearing = writeChain.then(async () => {
         try {
-          names = await readdir(directory);
-        } catch {
-          // 目录不可读：没有可清的东西。
-          return;
+          await ensureDirectory();
+          let names: string[];
+          try {
+            names = await readdir(directory);
+          } catch (error) {
+            // 目录不存在就是空台账；权限/瞬时 I/O 故障必须让调用方看到失败，不能假报清空成功。
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+            throw error;
+          }
+          const files = names.filter((name) => dayOfFile(name) !== undefined);
+          // 保留期内的每一个日文件都清空（`slice` 与读路径同一口径，避免读得到却清不掉）。
+          const targets = files.sort().slice(-USAGE_RETENTION_DAYS);
+          for (const name of targets) {
+            await writeFile(join(directory, name), "", { encoding: "utf8", mode: 0o600 });
+          }
+          // 目录里一个日文件都没有（新装机器）时也写一个空的今天文件：让「清空」可被观察到，
+          // 与以前的行为一致。
+          if (targets.length === 0) await writeFile(pathOf(now()), "", { encoding: "utf8", mode: 0o600 });
+        } finally {
+          // 即使只清掉一部分文件就失败，旧缓存也不能继续显示清空前的记录。
+          cache.clear();
         }
-        const files = names.filter((name) => dayOfFile(name) !== undefined);
-        // 保留期内的每一个日文件都清空（`slice` 与读路径同一口径，避免读得到却清不掉）。
-        const targets = files.sort().slice(-USAGE_RETENTION_DAYS);
-        for (const name of targets) {
-          await writeFile(join(directory, name), "", { encoding: "utf8", mode: 0o600 });
-        }
-        // 目录里一个日文件都没有（新装机器）时也写一个空的今天文件：让「清空」可被观察到，
-        // 与以前的行为一致。
-        if (targets.length === 0) await writeFile(pathOf(now()), "", { encoding: "utf8", mode: 0o600 });
-        // 清空改变了文件内容：缓存必须丢掉，否则再读会拿回清空前的记录。
-        cache.clear();
       });
-      await writeChain;
+      // 队列始终保留 resolved 的兜底，避免 clear 的失败毒化后续 record；但本次 clear
+      // 仍向调用方 reject，界面才能如实显示「清空失败」而不是假成功。
+      writeChain = clearing.catch((error: unknown) => {
+        console.warn("[dsh-llm-account] could not clear the usage ledger:", error);
+      });
+      await clearing;
     },
   };
 }

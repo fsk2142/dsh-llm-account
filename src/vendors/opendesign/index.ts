@@ -81,7 +81,7 @@ import { createUsagePort } from "../usage-store";
 import { isModelIdVisible, normalizeVisibility } from "../../core/catalog";
 import { invalidateCatalogCandidates, modelCandidates, registerCatalogSource } from "../model-catalog-registry";
 import { SwitchingController } from "../switching";
-import { VELA_PREFLIGHT_TIMEOUT_MS, collectVelaRun, createOpenDesignLogin, discoverWorkspaceId, findVelaBinary } from "./login";
+import { VELA_PREFLIGHT_TIMEOUT_MS, collectVelaRun, createOpenDesignLogin, discoverWorkspaceId, findVelaBinary, spawnOptionsFor } from "./login";
 
 /** 插件名（fiber 名与日志前缀；profile 行 id 由 patch 层给定，是 `opendesign`）。 */
 export const name = "llm-opendesign";
@@ -895,6 +895,12 @@ async function resolveAccountKey(ctx: Context, credentials: CredentialPort, ref:
   return environmentValue(ctx, ref);
 }
 
+/** 启动 vela：三条读取路径共用 login.ts 的 Windows npm shim 兼容规则。 */
+function spawnVela(command: string, args: readonly string[]): ReturnType<typeof spawn> {
+  const { command: executable, options } = spawnOptionsFor(command);
+  return spawn(executable, [...args], options as Parameters<typeof spawn>[2]);
+}
+
 /**
  * vela 周期额度查询（Coding Plan）：`vela billing preflight --workspace-id <id> --format json`。
  *
@@ -916,10 +922,12 @@ async function velaPreflight(workspaceId: string, signal?: AbortSignal): Promise
   if (vela === undefined) {
     throw new Error("本机找不到 vela：安装 Open Design 桌面端，或设置 VELA_BIN 指向 vela 可执行文件");
   }
-  const child = spawn(vela, ["billing", "preflight", "--workspace-id", workspaceId, "--format", "json"], {
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true,
-  });
+  let child: ReturnType<typeof spawn>;
+  try {
+    child = spawnVela(vela, ["billing", "preflight", "--workspace-id", workspaceId, "--format", "json"]);
+  } catch (error) {
+    throw new Error(`启动 vela 失败：${error instanceof Error ? error.message : String(error)}`);
+  }
   try {
     const run = await collectVelaRun(child, VELA_PREFLIGHT_TIMEOUT_MS, signal);
     if (run.aborted) throw new Error("额度读取已取消");
@@ -997,7 +1005,7 @@ async function velaIdentityViaCli(signal?: AbortSignal): Promise<string | undefi
   const vela = findVelaBinary();
   if (vela === undefined) return undefined;
   try {
-    const child = spawn(vela, ["whoami"], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = spawnVela(vela, ["whoami"]);
     const run = await collectVelaRun(child, VELA_PREFLIGHT_TIMEOUT_MS, signal);
     if (run.aborted || run.code !== 0) return undefined;
     // 实测输出形如两行：第一行是邮箱，第二行是 `ID: <id>`。
@@ -1022,7 +1030,7 @@ async function velaSummary(signal?: AbortSignal): Promise<unknown | undefined> {
   if (vela === undefined) return undefined;
   let child: ReturnType<typeof spawn>;
   try {
-    child = spawn(vela, ["billing", "summary", "--format", "json"], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    child = spawnVela(vela, ["billing", "summary", "--format", "json"]);
   } catch {
     return undefined;
   }

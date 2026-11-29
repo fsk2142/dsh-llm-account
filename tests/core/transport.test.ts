@@ -1,7 +1,7 @@
 import { LlmError } from "@deepseek-ai/dsh-llm";
 import { expect, it, vi } from "vitest";
 
-import { LLM_REQUEST_TIMEOUT, LLM_STREAM_IDLE_TIMEOUT, runStream } from "../../src/core/transport";
+import { LLM_REQUEST_TIMEOUT, LLM_STREAM_IDLE_TIMEOUT, RequestDeadline, runStream } from "../../src/core/transport";
 import type { StreamBudget } from "../../src/core/transport";
 
 /** 测试用的最小 chunk 形状：内核只透传，不解释内容。 */
@@ -125,6 +125,22 @@ function trackTimers(): { count: () => number; peak: () => number; restore: () =
     },
   };
 }
+
+it("RequestDeadline 的 remainingMs 始终使用构造时注入的时钟", () => {
+  // 固定真实时钟，让缺省 Date.now 与注入时钟的混用在第二阶段暴露，而不是首步就失败。
+  const dateNow = vi.spyOn(Date, "now").mockReturnValue(1000);
+  try {
+    let clock = 1000;
+    const deadline = new RequestDeadline(100, () => clock);
+    expect(deadline.remainingMs()).toBe(100);
+    clock += 40;
+    expect(deadline.remainingMs()).toBe(60);
+    clock += 61;
+    expect(deadline.remainingMs()).toBe(1);
+  } finally {
+    dateNow.mockRestore();
+  }
+});
 
 it("两个错误码常量与设计约定的字符串一致", () => {
   expect(LLM_REQUEST_TIMEOUT).toBe("LLM_REQUEST_TIMEOUT");

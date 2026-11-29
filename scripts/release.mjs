@@ -545,6 +545,9 @@ async function main() {
     );
   }
 
+  // 末尾换行是不依赖构建的预检：必须在写版本号之前完成，失败时工作树保持原样。
+  run(["node", "scripts/check-final-newline.mjs"], { stdio: "inherit" });
+
   // 3. 写版本号并重建产物（版本号是构建期注入的）。
   run(["node", "scripts/next-version.mjs", "--write"]);
   console.log("已写回 package.json");

@@ -104,15 +104,25 @@ export type VelaSpawn = (command: string, args: readonly string[]) => VelaChild;
  * 没有用户输入参与，不构成注入面。
  * @param command - 解析到的 vela 路径。
  * @param platform - 平台（缺省取当前进程；注入便于测试 Windows 分支）。
+ * @param exists - 文件存在判定（缺省 `existsSync`；测试可注入 npm 同目录 shim）。
  * @returns 直接交给 `nodeSpawn` 的参数。
  */
 export function spawnOptionsFor(
   command: string,
   platform: string = process.platform,
+  exists: (candidate: string) => boolean = existsSync,
 ): { command: string; options: { shell?: boolean; windowsVerbatimArguments?: boolean; windowsHide?: boolean; stdio: readonly string[] } } {
   const native = /\.exe$/i.test(command);
   const base = { stdio: ["ignore", "pipe", "pipe"] as readonly string[], windowsHide: true };
   if (platform !== "win32" || native) return { command, options: base };
+  // npm 同时生成无扩展名 sh 脚本与 .cmd/.bat；显式指向无扩展名路径时优先选同目录
+  // 的 Windows 包装器，避免 cmd.exe 对无扩展名脚本的解释差异。
+  if (!/\.[^\\/]+$/u.test(command)) {
+    for (const suffix of [".cmd", ".bat", ".exe"]) {
+      const candidate = `${command}${suffix}`;
+      if (exists(candidate)) return spawnOptionsFor(candidate, platform, exists);
+    }
+  }
   // 走 cmd.exe：路径自己加引号（用户名里带空格时，路径含空格，例如
   // `…\Some Name\…\vela.cmd`，不加引号会被 cmd.exe 拆成两段），
   // 再用 `windowsVerbatimArguments` 让 Node 原样传递，避免二次转义把引号弄坏。
