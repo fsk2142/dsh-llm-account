@@ -203,6 +203,19 @@ it("catalogModels：**不**应用可见性过滤（隐藏的模型也要能回�
   expect(models.map((model) => model.id)).toEqual(["od-1", "od-hidden"]);
 });
 
+it("目录返回空正文或非法 JSON 时抛 DISCOVERY_FAILED，不当成功空目录", async () => {
+  for (const body of ["", "<html>proxy error</html>"]) {
+    const adapter = createOpenDesignAdapter(
+      adapterDeps({
+        fetchImpl: (async () => new Response(body, { status: 200 })) as typeof fetch,
+        accounts: stubAccounts([{ ref: "od-ref", label: "Work", configured: true, active: true }]),
+        resolveStored: keysOf({ "od-ref": "sk-od" }),
+      }),
+    );
+    await expect(adapter.listModels("opendesign")).rejects.toMatchObject({ code: "DISCOVERY_FAILED" });
+  }
+});
+
 it("resolveModel：上下文/输出上限/档位/图片能力都来自目录声明（未公布就不声称）", async () => {
   const payload = () =>
     catalogResponse([

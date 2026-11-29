@@ -222,6 +222,29 @@ it("两个 profile 行共享同一个服务实例，描述符只注册一次，�
   await expect(service.status("dsh-opencode-go")).resolves.toMatchObject({ vendor: "dsh-opencode-go" });
 });
 
+it("状态写操作会使在途 status 失效，新读取不再复用旧结果", async () => {
+  let releaseFirst: ((views: AccountView[]) => void) | undefined;
+  const list = vi.fn()
+    .mockImplementationOnce(() => new Promise<AccountView[]>((resolve) => { releaseFirst = resolve; }))
+    .mockImplementation(async () => VIEWS.map((view) => ({ ...view })));
+  const accounts: AccountPort = { ...fakeAccounts().port, list };
+  const deps = {
+    ...vendorDeps({ vendor: "commandcode", accounts }),
+    setAccountModels: async () => undefined,
+  };
+  const { service } = await mount([deps]);
+
+  const oldRead = service.status("commandcode");
+  await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+  await service.setAccountModels("commandcode", "a", ["m1"]);
+  const fresh = await service.status("commandcode");
+  expect(fresh.accounts.map((account) => account.ref)).toEqual(["a", "b"]);
+  expect(list).toHaveBeenCalledTimes(2);
+
+  releaseFirst?.([VIEWS[0]!]);
+  await oldRead;
+});
+
 it("status() 给出生效账号与固定账号；没有请求时生效账号缺省（不编造）", async () => {
   const engine = new RotationEngine({ order: ["a", "b"], pinned: "a", rules: [] });
   const { service } = await mount([vendorDeps({ vendor: "commandcode", engine, pinnedRef: () => "a" })]);

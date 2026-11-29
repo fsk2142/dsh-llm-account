@@ -55,6 +55,47 @@ export class BodyTooLargeError extends Error {
  * @returns 正文文本（可能是空串）。
  * @throws {@link BodyTooLargeError} 超过上限时。抛出前已取消正文读取。
  */
+/**
+ * 读一段最多 `limit` UTF-8 字节的响应前缀：到达上限即刻取消底层流并返回已读前缀，
+ * 不抛 {@link BodyTooLargeError}。适用于错误正文诊断等「只需要前面一段」的场景。
+ * @param response - 已拿到响应头的响应。
+ * @param limit - 允许读取的最大 UTF-8 字节数。
+ * @returns 截断后的前缀文本。
+ */
+export async function readBoundedPrefix(response: Response, limit: number): Promise<string> {
+  if (limit <= 0) {
+    await cancelQuietly(response);
+    return "";
+  }
+  if (response.body === null) {
+    const text = await response.text();
+    const buf = Buffer.from(text, "utf8");
+    return buf.byteLength <= limit ? text : new TextDecoder().decode(buf.subarray(0, limit));
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done === true) break;
+      if (value === undefined || value.byteLength === 0) continue;
+      const remaining = limit - total;
+      if (value.byteLength >= remaining) {
+        chunks.push(value.subarray(0, remaining));
+        total += remaining;
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks, total));
+}
+
 export async function readBoundedText(response: Response, limit: number): Promise<string> {
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > limit) {

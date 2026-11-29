@@ -21,6 +21,8 @@
  */
 import { readImageBytes } from "../../core/image-projection";
 import { spawn } from "node:child_process";
+import { stat } from "node:fs/promises";
+import { readBoundedJson } from "../../core/bounded-body";
 import type { Context } from "@deepseek-ai/cordis";
 import type { AdapterRegistrationHandle, LlmAdapter } from "@deepseek-ai/dsh-llm";
 import z from "@deepseek-ai/schemastery";
@@ -81,7 +83,7 @@ import { createUsagePort } from "../usage-store";
 import { isModelIdVisible, normalizeVisibility } from "../../core/catalog";
 import { invalidateCatalogCandidates, modelCandidates, registerCatalogSource } from "../model-catalog-registry";
 import { SwitchingController } from "../switching";
-import { VELA_PREFLIGHT_TIMEOUT_MS, collectVelaRun, createOpenDesignLogin, discoverWorkspaceId, findVelaBinary, spawnOptionsFor } from "./login";
+import { VELA_PREFLIGHT_TIMEOUT_MS, collectVelaRun, createOpenDesignLogin, defaultProfilePath, discoverWorkspaceId, findVelaBinary, spawnOptionsFor } from "./login";
 
 /** 插件名（fiber 名与日志前缀；profile 行 id 由 patch 层给定，是 `opendesign`）。 */
 export const name = "llm-opendesign";
@@ -455,7 +457,7 @@ export function apply(ctx: Context, config?: unknown): OpenDesignBundle {
             // 让 vela + 身份闸门去判，最后失败项会说清是哪一种）。
             throw new Error(`HTTP 周期额度接口返回 ${response.status}`);
           }
-          const payload: unknown = await response.json();
+          const payload: unknown = await readBoundedJson(response, 1024 * 1024);
           return payload;
         },
         // **身份闸门**（多账号兼容）：preflight 用的是本机 vela 登录态，不是这个账号的
@@ -992,10 +994,70 @@ async function accountIdentityViaApi(key: string | undefined, base: string, sign
       signal: requestSignal,
     });
     if (!response.ok) return undefined;
-    const payload: unknown = await response.json();
+    const payload: unknown = await readBoundedJson(response, 256 * 1024);
     return isRecord(payload) ? normalizeKey(payload.id) : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** 读取 `~/.amr/config.json` 的文件指纹（`mtimeMs:size`）；文件不存在时返回 `undefined`。 */
+async function velaProfileStamp(): Promise<string | undefined> {
+  try {
+    const info = await stat(defaultProfilePath());
+    return `${info.mtimeMs}:${info.size}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `vela whoami` 按 CLI 路径 + 登录态文件指纹缓存，避免多账号/定时轮询反复起子进程。 */
+let velaWhoamiCache: { key: string; id: string } | undefined;
+
+/** `vela billing summary` 短 TTL + 单飞缓存，按 CLI 路径与登录态指纹自动失效。 */
+const VELA_SUMMARY_TTL_MS = 30_000;
+let velaSummaryCache: { key: string; at: number; value: unknown } | undefined;
+
+interface VelaSharedFlight {
+  controller: AbortController;
+  waiters: number;
+  promise: Promise<unknown>;
+}
+
+/** CLI 读取共享飞：子进程只归共享 controller，调用方取消仅退出自己的等待。 */
+const velaSharedFlights = new Map<string, VelaSharedFlight>();
+
+async function sharedVela<T>(
+  key: string,
+  start: (signal: AbortSignal) => Promise<T>,
+  callerSignal?: AbortSignal,
+): Promise<T> {
+  callerSignal?.throwIfAborted();
+  let shared = velaSharedFlights.get(key);
+  if (shared === undefined) {
+    const controller = new AbortController();
+    const promise = Promise.resolve().then(() => start(controller.signal));
+    shared = { controller, waiters: 0, promise };
+    velaSharedFlights.set(key, shared);
+  }
+  shared.waiters += 1;
+  const flight = shared;
+  let onAbort: (() => void) | undefined;
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    if (callerSignal === undefined) return;
+    onAbort = (): void => reject(callerSignal.reason ?? new Error("vela read cancelled"));
+    callerSignal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    if (callerSignal?.aborted === true) throw callerSignal.reason ?? new Error("vela read cancelled");
+    return await Promise.race([flight.promise as Promise<T>, cancelled]);
+  } finally {
+    if (onAbort !== undefined) callerSignal?.removeEventListener("abort", onAbort);
+    flight.waiters -= 1;
+    if (flight.waiters === 0 && velaSharedFlights.get(key) === flight) {
+      velaSharedFlights.delete(key);
+      flight.controller.abort(new Error("all vela readers left"));
+    }
   }
 }
 
@@ -1004,13 +1066,21 @@ async function velaIdentityViaCli(signal?: AbortSignal): Promise<string | undefi
   signal?.throwIfAborted();
   const vela = findVelaBinary();
   if (vela === undefined) return undefined;
+  const stamp = await velaProfileStamp();
+  const key = `${vela}\n${stamp ?? ""}`;
+  if (stamp !== undefined && velaWhoamiCache?.key === key) return velaWhoamiCache.id;
   try {
-    const child = spawnVela(vela, ["whoami"]);
-    const run = await collectVelaRun(child, VELA_PREFLIGHT_TIMEOUT_MS, signal);
-    if (run.aborted || run.code !== 0) return undefined;
-    // 实测输出形如两行：第一行是邮箱，第二行是 `ID: <id>`。
-    const matched = /^ID:\s*(\S+)\s*$/m.exec(run.stdout);
-    return matched === null ? undefined : normalizeKey(matched[1]);
+    return await sharedVela(key, async (sharedSignal) => {
+      const child = spawnVela(vela, ["whoami"]);
+      const run = await collectVelaRun(child, VELA_PREFLIGHT_TIMEOUT_MS, sharedSignal);
+      if (run.aborted || run.code !== 0) return undefined;
+      // 实测输出形如两行：第一行是邮箱，第二行是 `ID: <id>`。
+      const matched = /^ID:\s*(\S+)\s*$/m.exec(run.stdout);
+      const id = matched === null ? undefined : normalizeKey(matched[1]);
+      // 失败不缓存：瞬时 spawn/退出错误不能把身份闸门永久锁在「不知道」。
+      if (stamp !== undefined && id !== undefined) velaWhoamiCache = { key, id };
+      return id;
+    }, signal);
   } catch {
     return undefined;
   }
@@ -1028,17 +1098,26 @@ async function velaSummary(signal?: AbortSignal): Promise<unknown | undefined> {
   signal?.throwIfAborted();
   const vela = findVelaBinary();
   if (vela === undefined) return undefined;
-  let child: ReturnType<typeof spawn>;
-  try {
-    child = spawnVela(vela, ["billing", "summary", "--format", "json"]);
-  } catch {
-    return undefined;
+  const stamp = await velaProfileStamp();
+  const key = `${vela}\n${stamp ?? ""}`;
+  if (velaSummaryCache?.key === key && Date.now() - velaSummaryCache.at < VELA_SUMMARY_TTL_MS) {
+    return velaSummaryCache.value;
   }
   try {
-    const run = await collectVelaRun(child, VELA_PREFLIGHT_TIMEOUT_MS, signal);
-    if (run.aborted || run.code !== 0) return undefined;
-    const parsed: unknown = JSON.parse(run.stdout);
-    return isRecord(parsed) ? parsed : undefined;
+    return await sharedVela(key, async (sharedSignal) => {
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawnVela(vela, ["billing", "summary", "--format", "json"]);
+      } catch {
+        return undefined;
+      }
+      const run = await collectVelaRun(child, VELA_PREFLIGHT_TIMEOUT_MS, sharedSignal);
+      if (run.aborted || run.code !== 0) return undefined;
+      const parsed: unknown = JSON.parse(run.stdout);
+      if (!isRecord(parsed)) return undefined;
+      velaSummaryCache = { key, at: Date.now(), value: parsed };
+      return parsed;
+    }, signal);
   } catch {
     return undefined;
   }

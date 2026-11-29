@@ -277,6 +277,9 @@ export class LlmAccountUsageService extends TypertRemoteService {
   /** 每家正在进行的窗口提示读取：并发报表共用一份，不打重复额度。 */
   private readonly quotaWindowFlights = new Map<VendorId, Promise<readonly AccountWindowHint[]>>();
 
+  /** `status(vendor)` 的在途单飞表：设置页/侧边栏/仪表盘并发刷新共享同一轮读取。 */
+  private readonly statusFlights = new Map<VendorId, Promise<VendorUsageStatus>>();
+
   /**
    * 额度窗口缓存的有效期（毫秒）。
    *
@@ -329,6 +332,7 @@ export class LlmAccountUsageService extends TypertRemoteService {
     if (vendor === undefined) {
       this.quotaWindowCache.clear();
       this.quotaWindowFlights.clear();
+      this.statusFlights.clear();
       // 全部失效：把每个已知代际都推进（在途读取会在写回时看到变化而丢弃）。
       for (const [key, generation] of this.quotaCacheGeneration) {
         this.quotaCacheGeneration.set(key, generation + 1);
@@ -337,6 +341,7 @@ export class LlmAccountUsageService extends TypertRemoteService {
     }
     this.quotaWindowCache.delete(vendor);
     this.quotaWindowFlights.delete(vendor);
+    this.statusFlights.delete(vendor);
     this.quotaCacheGeneration.set(vendor, (this.quotaCacheGeneration.get(vendor) ?? 0) + 1);
   }
 
@@ -353,6 +358,7 @@ export class LlmAccountUsageService extends TypertRemoteService {
    */
   registerVendor(deps: UsageVendorDeps): void {
     this.vendorDeps.set(deps.vendor, deps);
+    this.invalidateStatus(deps.vendor);
   }
 
   /**
@@ -364,6 +370,12 @@ export class LlmAccountUsageService extends TypertRemoteService {
    */
   unregisterVendor(vendor: VendorId): void {
     this.vendorDeps.delete(vendor);
+    this.invalidateStatus(vendor);
+  }
+
+  /** 状态视图发生变化：丢弃在途单飞，后续 status() 必须重新读取。 */
+  private invalidateStatus(vendor: VendorId): void {
+    this.statusFlights.delete(vendor);
   }
 
   /**
@@ -372,6 +384,16 @@ export class LlmAccountUsageService extends TypertRemoteService {
    * @returns 状态；额度读不出来时只在 `failures` 里体现。
    */
   async status(vendor: VendorId): Promise<VendorUsageStatus> {
+    const existing = this.statusFlights.get(vendor);
+    if (existing !== undefined) return existing;
+    const flight = this.readStatus(vendor).finally(() => {
+      if (this.statusFlights.get(vendor) === flight) this.statusFlights.delete(vendor);
+    });
+    this.statusFlights.set(vendor, flight);
+    return flight;
+  }
+
+  private async readStatus(vendor: VendorId): Promise<VendorUsageStatus> {
     const deps = this.requireVendor(vendor);
     const engine = deps.rotation.current();
     const views = await deps.accounts.list();
@@ -568,6 +590,7 @@ export class LlmAccountUsageService extends TypertRemoteService {
    */
   async renameAccount(vendor: VendorId, ref: string, label: string): Promise<void> {
     await this.requireVendor(vendor).accounts.rename(ref, label);
+    this.invalidateStatus(vendor);
   }
 
   /**
@@ -588,6 +611,7 @@ export class LlmAccountUsageService extends TypertRemoteService {
       throw new Error(`dsh-llm-account: vendor "${vendor}" does not support restoring the default account name`);
     }
     await port.restoreDefaultLabel.call(port, ref);
+    this.invalidateStatus(vendor);
   }
 
   /**
@@ -626,6 +650,7 @@ export class LlmAccountUsageService extends TypertRemoteService {
     await deps.accounts.select(ref);
     // 手动切号后立刻把「生效账号」也指过去，页面上的「当前使用」不用等下一次请求才跟随。
     if (ref !== null) deps.rotation.current().noteSelected(ref);
+    this.invalidateStatus(vendor);
   }
 
   /**
@@ -643,6 +668,7 @@ export class LlmAccountUsageService extends TypertRemoteService {
       throw new Error(`dsh-llm-account: vendor "${vendor}" does not support reordering accounts`);
     }
     await move.call(this.requireVendor(vendor).accounts, ref, toIndex);
+    this.invalidateStatus(vendor);
   }
 
   /**
@@ -660,6 +686,7 @@ export class LlmAccountUsageService extends TypertRemoteService {
       throw new Error(`dsh-llm-account: vendor "${vendor}" has no auto-switch setting`);
     }
     await setAutoSwitch.call(this.requireVendor(vendor).accounts, value);
+    this.invalidateStatus(vendor);
   }
 
   /**
@@ -671,6 +698,7 @@ export class LlmAccountUsageService extends TypertRemoteService {
     const switchNow = this.requireVendor(vendor).switchNow;
     if (switchNow === undefined) return { switched: false };
     const decision = await switchNow();
+    this.invalidateStatus(vendor);
     return decision === undefined
       ? { switched: false }
       : { switched: true, target: decision.target, reason: decision.reason };
@@ -686,6 +714,7 @@ export class LlmAccountUsageService extends TypertRemoteService {
       if (deps.setAccountOrder !== undefined) writes.push(deps.setAccountOrder(order));
     }
     await Promise.all(writes);
+    for (const vendor of this.vendorDeps.keys()) this.invalidateStatus(vendor);
   }
 
   /**
@@ -698,6 +727,7 @@ export class LlmAccountUsageService extends TypertRemoteService {
       if (deps.setSwitchSettings !== undefined) writes.push(deps.setSwitchSettings(settings));
     }
     await Promise.all(writes);
+    for (const vendor of this.vendorDeps.keys()) this.invalidateStatus(vendor);
   }
 
   /**
@@ -710,6 +740,7 @@ export class LlmAccountUsageService extends TypertRemoteService {
     const setter = this.requireVendor(vendor).setAccountModels;
     if (setter === undefined) return;
     await setter(ref, models);
+    this.invalidateStatus(vendor);
   }
 
   /**

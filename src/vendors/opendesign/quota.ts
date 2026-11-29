@@ -26,6 +26,7 @@
 import { LlmError } from "@deepseek-ai/dsh-llm";
 
 import type { LivenessVerdict, QuotaPlan, QuotaPort, QuotaSnapshot, QuotaWindow } from "../../core/adapter";
+import { readBoundedJson } from "../../core/bounded-body";
 import { normalizeKey } from "../../core/credentials";
 // 档位名的解析**必须**复用 core 这一份：窗口上限表与逐模型额度表必须用同一套写法识别，
 // 否则会出现「同一个档位，模型查得到额度、窗口却算错」（这类 bug 曾真实存在，见 windowCapsOf）。
@@ -48,6 +49,9 @@ export const BILLING_SUMMARY_PATH = "/billing/summary";
  * 聊天请求那一档 5 分钟的预算；15 秒足够控制面回应，也不会让页面长时间转圈。
  */
 export const DEFAULT_QUOTA_TIMEOUT_MS = 15_000;
+
+/** 账单摘要响应体的字节上限（1 MiB）。 */
+const QUOTA_MAX_BODY_BYTES = 1024 * 1024;
 
 /** 一次归一化需要的原始负载（`undefined` 表示该来源失败）与已记名的失败项。 */
 export interface OpenDesignQuotaParts {
@@ -664,7 +668,7 @@ export function createOpenDesignQuota(deps: OpenDesignQuotaDeps): QuotaPort {
       if (!response.ok) {
         return { problem: `账单接口返回 HTTP ${response.status}` };
       }
-      const payload: unknown = await response.json();
+      const payload: unknown = await readBoundedJson(response, QUOTA_MAX_BODY_BYTES);
       if (!isRecord(payload)) return { problem: "账单接口返回了认不出的正文" };
       return { payload };
     } catch (error) {
@@ -694,7 +698,21 @@ export function createOpenDesignQuota(deps: OpenDesignQuotaDeps): QuotaPort {
        * 实测场景：vela 登录态只属于其中一个账号，另外两个走 vela 必然 403。
        */
       const fatal: string[] = [];
-      const read = await getSummary(key, signal);
+      // 账单摘要与 HTTP 周期额度互不依赖：并行发出，缩短账号连接与额度首屏等待。
+      const summaryPromise = getSummary(key, signal);
+      const workspacePromise =
+        ref === undefined
+          ? Promise.resolve(undefined)
+          : Promise.resolve(deps.workspaceIdOf(ref, signal)).then((value) => normalizeKey(value));
+      const httpPreflightPromise = workspacePromise.then(async (resolvedWorkspace) => {
+        if (resolvedWorkspace === undefined || ref === undefined || deps.preflightHttp === undefined) return undefined;
+        return tryHttpPreflight(resolvedWorkspace, key, deps, signal);
+      });
+      const [read, workspaceId, parallelHttpPreflight] = await Promise.all([
+        summaryPromise,
+        workspacePromise,
+        httpPreflightPromise,
+      ]);
       let summary = read.payload;
       let readProblem = read.problem;
       /** 身份闸门只跑一次，summary 回退与后续 preflight 回退共用结论。 */
@@ -750,7 +768,6 @@ export function createOpenDesignQuota(deps: OpenDesignQuotaDeps): QuotaPort {
         }
       }
       let preflight: unknown;
-      const workspaceId = ref === undefined ? undefined : normalizeKey(await deps.workspaceIdOf(ref, signal));
       if (workspaceId !== undefined && ref !== undefined && (deps.preflightHttp !== undefined || deps.preflight !== undefined)) {
         /**
          * **优先走 HTTP**（2026-10-21 发现，多账号额度的正解）。
@@ -766,7 +783,7 @@ export function createOpenDesignQuota(deps: OpenDesignQuotaDeps): QuotaPort {
          * 顺序有意为之：HTTP 能通就绝不用 vela（那条路有身份歧义）；HTTP 失败
          * （老版本没这个端点 / 网络问题）才退回 vela，那时仍然要过身份闸门。
          */
-        const viaHttp = await tryHttpPreflight(workspaceId, key, deps, signal);
+        const viaHttp = parallelHttpPreflight ?? (await tryHttpPreflight(workspaceId, key, deps, signal));
         if (viaHttp.ok) {
           preflight = viaHttp.value;
         } else if (deps.preflight !== undefined) {

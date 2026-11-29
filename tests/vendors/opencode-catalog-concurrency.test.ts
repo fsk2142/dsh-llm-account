@@ -171,6 +171,44 @@ describe("F01 · 取消只影响自己", () => {
     expect(signals[0]?.aborted, "最后一个 waiter 走了才 abort").toBe(true);
   });
 
+  it("旧代际取消不 abort 共享元数据，fresh 仍能拿到能力信息", async () => {
+    const modelWaits: ((id: string) => void)[] = [];
+    let releaseMetadata: ((response: Response) => void) | undefined;
+    let metadataSignal: AbortSignal | undefined;
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      const text = String(url);
+      if (text.includes("models.dev")) {
+        metadataSignal = init?.signal ?? undefined;
+        return new Promise<Response>((resolve) => { releaseMetadata = resolve; });
+      }
+      return new Promise<Response>((resolve) => {
+        modelWaits.push((id) => resolve(new Response(JSON.stringify({ data: [{ id, name: id }] }), { status: 200 })));
+      });
+    }) as unknown as typeof fetch;
+    const catalog = createOpencodeCatalog({ baseUrl: BASE, fetchImpl, ttlMs: TTL, metadataBudgetMs: 5_000 });
+    const oldController = new AbortController();
+
+    const old = catalog.list(oldController.signal);
+    await settle();
+    expect(modelWaits).toHaveLength(1);
+    expect(releaseMetadata).toBeDefined();
+    const fresh = catalog.list(undefined, true);
+    await settle();
+    expect(modelWaits).toHaveLength(2);
+
+    oldController.abort();
+    await expect(old).rejects.toThrow(/aborted/i);
+    expect(metadataSignal?.aborted, "旧代际取消不能 abort 共享元数据").toBe(false);
+
+    releaseMetadata?.(new Response(JSON.stringify({
+      "opencode-go": { models: { "fresh-model": { limit: { context: 999_999, output: 8192 } } } },
+    }), { status: 200 }));
+    modelWaits[1]?.("fresh-model");
+    await expect(fresh).resolves.toMatchObject([{ entry: { id: "fresh-model", contextWindow: 999_999 } }]);
+    modelWaits[0]?.("old-model");
+    await old.catch(() => undefined);
+  });
+
   it("取消后再来的读取会重新发请求（不留下死掉的 in-flight）", async () => {
     let calls = 0;
     const fetchImpl = (async (url: string) => {

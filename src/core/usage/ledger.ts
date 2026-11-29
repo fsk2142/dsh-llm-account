@@ -177,64 +177,78 @@ async function readRecords(
   };
   const firstDay = dayStartOf(since);
   const lastDay = until === undefined ? undefined : dayStartOf(until);
-  const files = names
+  const retainedFiles = names
     .filter((name) => dayOfFile(name) !== undefined)
-    .filter((name) => {
-      const day = dayOfFile(name)!;
-      // 该文件覆盖 [day, day+1)；与 [firstDay, lastDay+1) 有交集才读。
-      if (day < firstDay) return false;
-      if (lastDay !== undefined && day > lastDay) return false;
-      return true;
-    })
     .sort()
     .slice(-USAGE_RETENTION_DAYS);
+  // 淘汰超出保留窗口或已不存在的旧日文件缓存，避免长跑进程内存只增不减。
+  const retainedSet = new Set(retainedFiles);
+  for (const key of cache.keys()) {
+    if (!retainedSet.has(key)) cache.delete(key);
+  }
+  const files = retainedFiles.filter((name) => {
+    const day = dayOfFile(name)!;
+    // 该文件覆盖 [day, day+1)；与 [firstDay, lastDay+1) 有交集才读。
+    if (day < firstDay) return false;
+    if (lastDay !== undefined && day > lastDay) return false;
+    return true;
+  });
   const records: UsageRecord[] = [];
-  for (const name of files) {
-    const file = join(directory, name);
-    // 先 stat 再决定要不要读：`stat` 只读元数据，比读整个文件便宜得多。
-    let stamp: { mtimeMs: number; size: number };
-    try {
-      const info = await stat(file);
-      stamp = { mtimeMs: info.mtimeMs, size: info.size };
-    } catch {
-      // 文件刚被删掉（并发清理）：跳过，不放进缓存。
-      cache.delete(name);
-      continue;
-    }
-    const cached = cache.get(name);
-    if (cached !== undefined && cached.mtimeMs === stamp.mtimeMs && cached.size === stamp.size) {
-      counters.cacheHits += 1;
-      for (const record of cached.records) {
-        // 缓存里存的是**该文件全量**记录，range 过滤仍要按本次调用做
-        // （否则一次 `since=X` 的读会把结果污染给下一次 `since=Y` 的读）。
+  const READ_CONCURRENCY = 8;
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(READ_CONCURRENCY, files.length) }, async () => {
+    for (;;) {
+      const index = cursor;
+      cursor += 1;
+      const name = files[index];
+      if (name === undefined) return;
+      const file = join(directory, name);
+      // 先 stat 再决定要不要读：`stat` 只读元数据，比读整个文件便宜得多。
+      let stamp: { mtimeMs: number; size: number };
+      try {
+        const info = await stat(file);
+        stamp = { mtimeMs: info.mtimeMs, size: info.size };
+      } catch {
+        // 文件刚被删掉（并发清理）：跳过，不放进缓存。
+        cache.delete(name);
+        continue;
+      }
+      const cached = cache.get(name);
+      if (cached !== undefined && cached.mtimeMs === stamp.mtimeMs && cached.size === stamp.size) {
+        counters.cacheHits += 1;
+        for (const record of cached.records) {
+          // 缓存里存的是**该文件全量**记录，range 过滤仍要按本次调用做
+          // （否则一次 `since=X` 的读会把结果污染给下一次 `since=Y` 的读）。
+          if (record.at < since) continue;
+          if (until !== undefined && record.at > until) continue;
+          records.push(record);
+        }
+        continue;
+      }
+      let text: string;
+      try {
+        counters.fileReads += 1;
+        text = await readFile(file, "utf8");
+      } catch {
+        cache.delete(name);
+        continue;
+      }
+      const parsed: UsageRecord[] = [];
+      for (const line of text.split("\n")) {
+        const record = parseLine(line);
+        if (record === undefined) continue;
+        parsed.push(record);
+      }
+      // 缓存**未按 range 过滤**的全量结果，过滤留给每次调用 —— 见上面那段注释。
+      cache.set(name, { ...stamp, records: parsed });
+      for (const record of parsed) {
         if (record.at < since) continue;
         if (until !== undefined && record.at > until) continue;
         records.push(record);
       }
-      continue;
     }
-    let text: string;
-    try {
-      counters.fileReads += 1;
-      text = await readFile(file, "utf8");
-    } catch {
-      cache.delete(name);
-      continue;
-    }
-    const parsed: UsageRecord[] = [];
-    for (const line of text.split("\n")) {
-      const record = parseLine(line);
-      if (record === undefined) continue;
-      parsed.push(record);
-    }
-    // 缓存**未按 range 过滤**的全量结果，过滤留给每次调用 —— 见上面那段注释。
-    cache.set(name, { ...stamp, records: parsed });
-    for (const record of parsed) {
-      if (record.at < since) continue;
-      if (until !== undefined && record.at > until) continue;
-      records.push(record);
-    }
-  }
+  });
+  await Promise.all(workers);
   records.sort((left, right) => left.at - right.at);
   return records;
 }

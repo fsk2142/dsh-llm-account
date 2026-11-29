@@ -24,6 +24,7 @@
 import { LlmError, attributionHeaders } from "@deepseek-ai/dsh-llm";
 
 import type { QuotaPlan, QuotaPort, QuotaSnapshot, QuotaWindow } from "../../core/adapter";
+import { readBoundedJson } from "../../core/bounded-body";
 import { normalizeKey } from "../../core/credentials";
 import { estimateReset, type AnchorState } from "../../core/usage/reset-estimate";
 import { subscriptionPlanInfo } from "./plans";
@@ -427,7 +428,7 @@ export function createCommandCodeQuota(deps: CommandCodeQuotaDeps): QuotaPort {
         failed.add(name);
         return undefined;
       }
-      const payload: unknown = await response.json();
+      const payload: unknown = await readBoundedJson(response, 1024 * 1024);
       if (!isRecord(payload)) {
         failed.add(name);
         return undefined;

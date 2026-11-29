@@ -108,7 +108,7 @@ describe("接入额度端口：只补端点没给的窗口", () => {
             : path.includes("/usage/summary")
               ? { totalCredits: 1 }
               : { user: "x", org: null };
-        return { ok: true, status: 200, json: async () => body } as Response;
+        return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
       }) as unknown as typeof fetch,
     });
     return {

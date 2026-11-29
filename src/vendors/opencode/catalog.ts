@@ -45,6 +45,9 @@ import {
  * （2026-11-04 报障），所以给它一个明显短于网关请求的预算，超时直接用清单事实。
  */
 const METADATA_BUDGET_MS = 4_000;
+
+/** models.dev 元数据的独立缓存时长：6 小时（与 5 分钟的 `/models` 清单 TTL 解耦）。 */
+const DEFAULT_METADATA_TTL_MS = 6 * 60 * 60_000;
 import type { OpencodeApi } from "./protocol";
 
 /** models.dev 里这条网关的 provider 键（旧插件 `record(body)["opencode-go"]` 第 6169 行）。 */
@@ -449,6 +452,10 @@ export function createOpencodeCatalog(input: {
   let generationSeq = 0;
   /** 当前共享的在途加载（并发去重）。 */
   let current: CatalogLoad | undefined;
+  /** models.dev 元数据的独立长缓存：避免每 5 分钟重下并解析 5.7 MB JSON。 */
+  let metadataCache: { value: Map<string, ModelMetadata>; expiresAt: number; etag?: string } | undefined;
+  /** 元数据单飞指针：冷启动或后台刷新期间并发复用同一请求。 */
+  let metadataFlight: Promise<Map<string, ModelMetadata>> | undefined;
 
   const requestSignal = (signal: AbortSignal | undefined, budgetMs: number): AbortSignal =>
     signal === undefined ? AbortSignal.timeout(budgetMs) : AbortSignal.any([signal, AbortSignal.timeout(budgetMs)]);
@@ -494,16 +501,57 @@ export function createOpencodeCatalog(input: {
     return parsed.entries;
   };
 
-  const metadata = async (signal: AbortSignal | undefined): Promise<Map<string, ModelMetadata>> => {
-    try {
-      const { url, headers } = metadataRequest();
-      const response = await input.fetchImpl(url, { headers, signal: requestSignal(signal, metadataBudgetMs) });
-      if (!response.ok) return new Map();
-      return parseModelMetadata(await readJsonBounded(response, METADATA_MAX_BYTES));
-    } catch {
-      // 元数据是建议性的：拿不到就用清单事实（旧插件也保留上一份可用配置继续服务）。
-      return new Map();
+  const fetchMetadata = (): Promise<Map<string, ModelMetadata>> => {
+    if (metadataFlight !== undefined) return metadataFlight;
+    let flight: Promise<Map<string, ModelMetadata>> | undefined;
+    flight = (async (): Promise<Map<string, ModelMetadata>> => {
+      try {
+        const { url, headers } = metadataRequest();
+        const requestHeaders: Record<string, string> = { ...headers };
+        if (metadataCache?.etag !== undefined) requestHeaders["if-none-match"] = metadataCache.etag;
+        const response = await input.fetchImpl(url, {
+          headers: requestHeaders,
+          // 元数据是跨代际共享的建议性数据：只受自己的超时约束，不继承任何目录 waiter 的 signal。
+          signal: AbortSignal.timeout(metadataBudgetMs),
+        });
+        if (response.status === 304 && metadataCache !== undefined) {
+          metadataCache = {
+            ...metadataCache,
+            expiresAt: now() + DEFAULT_METADATA_TTL_MS,
+          };
+          return metadataCache.value;
+        }
+        if (!response.ok) return metadataCache?.value ?? new Map();
+        const parsed = parseModelMetadata(await readJsonBounded(response, METADATA_MAX_BYTES));
+        if (parsed.size > 0) {
+          const etag = response.headers.get("etag") ?? metadataCache?.etag;
+          metadataCache = {
+            value: parsed,
+            expiresAt: now() + DEFAULT_METADATA_TTL_MS,
+            ...(etag === undefined ? {} : { etag }),
+          };
+        }
+        return parsed.size > 0 ? parsed : (metadataCache?.value ?? parsed);
+      } catch {
+        // 元数据是建议性的：拿不到就用上一份缓存或清单事实。
+        return metadataCache?.value ?? new Map();
+      } finally {
+        if (metadataFlight === flight) metadataFlight = undefined;
+      }
+    })();
+    metadataFlight = flight;
+    return flight;
+  };
+
+  const metadata = async (): Promise<Map<string, ModelMetadata>> => {
+    const stamp = now();
+    if (metadataCache !== undefined) {
+      if (stamp < metadataCache.expiresAt) return metadataCache.value;
+      // 过期后走 stale-while-revalidate：立刻返回旧元数据不阻塞目录刷新，后台静默更新。
+      void fetchMetadata();
+      return metadataCache.value;
     }
+    return fetchMetadata();
   };
 
   const load = async (signal: AbortSignal | undefined): Promise<OpencodeCatalogRecord[]> => {
@@ -519,7 +567,7 @@ export function createOpencodeCatalog(input: {
      *   档位、上下文、模态在清单里都有兜底值（`entry.efforts` 等）；
      * - 清单失败仍然整次失败：没有清单就没有目录，不能编。
      */
-    const [entries, metadataById] = await Promise.all([listing(signal), metadata(signal)]);
+    const [entries, metadataById] = await Promise.all([listing(signal), metadata()]);
     // 展示名在**合并之后**统一派生：清单层派生的名字会被 models.dev 的 `name` 覆盖，
     // 而元数据的名字写法与另两家不同（`DeepSeek V4.1 Flash` vs `DeepSeek-V4.1-Flash`）。
     // 元数据只提供能力事实（上下文、输出、档位、模态、协议），名字一律走统一规则。

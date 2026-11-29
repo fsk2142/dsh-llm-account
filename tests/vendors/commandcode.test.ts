@@ -306,6 +306,19 @@ it("目录在 TTL 内复用：连续两次 listModels 只打一次目录端点",
   expect(hits).toBe(1);
 });
 
+it("目录返回空正文或非法 JSON 时抛 DISCOVERY_FAILED，不当成功空目录", async () => {
+  for (const body of ["", "<html>proxy error</html>"]) {
+    const adapter = createCommandCodeAdapter({
+      config: () => ({ apiBase: "https://api.example.test" }),
+      rotation: new RotationEngine({ order: [], rules: [], pinned: null }),
+      quota: stubQuota(),
+      accounts: stubAccounts(),
+      fetchImpl: (async () => new Response(body, { status: 200 })) as typeof fetch,
+    });
+    await expect(adapter.listModels("commandcode")).rejects.toMatchObject({ code: "DISCOVERY_FAILED" });
+  }
+});
+
 it("换基地址后目录缓存立即失效", async () => {
   let hits = 0;
   let base = "https://a.example.test";

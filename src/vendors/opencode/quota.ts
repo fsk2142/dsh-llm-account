@@ -32,6 +32,7 @@ import { LlmError, attributionHeaders } from "@deepseek-ai/dsh-llm";
 import { opencodeSessionHeaders } from "./session";
 
 import type { QuotaPlan, QuotaPort, QuotaSnapshot, QuotaWindow } from "../../core/adapter";
+import { BodyTooLargeError, readBoundedText as readBoundedStreamText } from "../../core/bounded-body";
 import { normalizeKey } from "../../core/credentials";
 import { DEFAULT_BASE_URL, isRecord, trimBase } from "./protocol";
 import { OAUTH_PREFIX, resolveOAuthCredential } from "./oauth";
@@ -324,16 +325,14 @@ function monthBefore(at: number): number {
  * @throws {RangeError} 超过 {@link USAGE_MAX_BYTES} 时。
  */
 async function readBoundedText(response: Response): Promise<string> {
-  const declared = Number(response.headers.get("content-length") ?? Number.NaN);
-  if (Number.isFinite(declared) && declared > USAGE_MAX_BYTES) {
-    throw new RangeError(`response exceeds the ${USAGE_MAX_BYTES} byte limit`);
+  try {
+    return await readBoundedStreamText(response, USAGE_MAX_BYTES);
+  } catch (error) {
+    if (error instanceof BodyTooLargeError) {
+      throw new RangeError(`response exceeds the ${USAGE_MAX_BYTES} byte limit`);
+    }
+    throw error;
   }
-  const text = await response.text();
-  // 没有 content-length（分块传输）时按真实长度兜底。
-  if (Buffer.byteLength(text, "utf8") > USAGE_MAX_BYTES) {
-    throw new RangeError(`response exceeds the ${USAGE_MAX_BYTES} byte limit`);
-  }
-  return text;
 }
 
 /** 没有可用密钥（旧插件第 7875-7881 行语义：重试没有意义，也没有可信的旧读数）。 */

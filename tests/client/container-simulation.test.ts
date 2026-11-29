@@ -1088,8 +1088,10 @@ describe("网页登录容器仿真", () => {
     // 单次失败不清面板（用户可能正在浏览器里操作）。
     expect(findSim(page.tree(), "data-login-panel", "commandcode")).toBeDefined();
 
-    vi.advanceTimersByTime(LOGIN_POLL_MS * LOGIN_POLL_MAX_MISSES);
-    await settleSim(mini);
+    for (let miss = 1; miss < LOGIN_POLL_MAX_MISSES; miss += 1) {
+      vi.advanceTimersByTime(LOGIN_POLL_MS);
+      await settleSim(mini);
+    }
     expect(findSim(page.tree(), "data-login-panel")).toBeUndefined();
     const failure = find(page.tree(), "data-login-failure", "commandcode");
     expect(failure.props["data-login-failure-detail"]).toBe("network");

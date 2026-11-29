@@ -157,9 +157,59 @@ describe("Open Design 入口复用 vela spawnOptionsFor", () => {
     ]);
   });
 
-  it("preflight 同步 spawn 抛错时收敛为可诊断失败，不拒绝整个 snapshot", async () => {
+  it("并发调用取消各自等待，不 abort 共享 vela 子进程", async () => {
     Object.defineProperty(process, "platform", { value: "win32", configurable: true, enumerable: true });
     mocks.findVelaBinary.mockReturnValue("C:\\npm\\vela.cmd");
+    const releases: (() => void)[] = [];
+    mocks.collectVelaRun.mockImplementation((child: { args: readonly string[] }, _timeout: number, signal: AbortSignal) => {
+      if (child.args[1] === "preflight") {
+        return Promise.resolve(completed(JSON.stringify({ codingPlan: { tier: "go", windows: [] } })));
+      }
+      const output = child.args[0] === "whoami"
+        ? "person@example.test\nID: same-user\n"
+        : JSON.stringify({ membershipTier: "go" });
+      return new Promise((resolve) => {
+        let released = false;
+        const release = (): void => {
+          if (released) return;
+          released = true;
+          signal.removeEventListener("abort", onAbort);
+          releases.splice(releases.indexOf(release), 1);
+          resolve(completed(output));
+        };
+        const onAbort = (): void => {
+          if (released) return;
+          released = true;
+          releases.splice(releases.indexOf(release), 1);
+          resolve({ code: null, stdout: "", stderr: "", aborted: true });
+        };
+        releases.push(release);
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+    });
+
+    const bundle = applyWithWorkspace();
+    const first = new AbortController();
+    const second = new AbortController();
+    const firstRead = bundle.quota.snapshot("OPENDESIGN_API_KEY", first.signal);
+    void firstRead.catch(() => undefined);
+    const secondRead = bundle.quota.snapshot("OPENDESIGN_API_KEY", second.signal);
+    await vi.waitFor(() => expect(mocks.collectVelaRun).toHaveBeenCalledTimes(1));
+    const sharedWhoamiSignal = mocks.collectVelaRun.mock.calls[0]![2] as AbortSignal;
+
+    first.abort(new Error("first caller left"));
+    expect(sharedWhoamiSignal.aborted, "一个调用方取消不能 kill 共享子进程").toBe(false);
+    for (const release of [...releases]) release();
+    await vi.waitFor(() => expect(mocks.collectVelaRun).toHaveBeenCalledTimes(2));
+    for (const release of [...releases]) release();
+    const [, snapshot] = await Promise.all([firstRead.catch(() => undefined), secondRead]);
+    expect(snapshot.plan).toMatchObject({ id: "go" });
+    expect(mocks.spawn).toHaveBeenCalledTimes(3);
+  });
+
+  it("preflight 同步 spawn 抛错时收敛为可诊断失败，不拒绝整个 snapshot", async () => {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true, enumerable: true });
+    mocks.findVelaBinary.mockReturnValue("C:\\npm\\vela-preflight.cmd");
     mocks.spawn.mockImplementation((_command: string, args: readonly string[]) => {
       if (args[1] === "preflight") throw new Error("spawn EINVAL");
       return { args: [...args] };

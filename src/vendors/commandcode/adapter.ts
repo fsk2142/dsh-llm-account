@@ -24,6 +24,7 @@ import { hasImageInput, pickFallbackModel, type FallbackCandidate as ModelFallba
 import { officialModelName } from "../../core/model-names";
 import { catalogCandidateRevision, delegateStream, noteCatalogModels } from "../model-catalog-registry";
 import { NOOP_USAGE_PORT, type UsagePort } from "../../core/usage/port";
+import { readBoundedJsonResult, readBoundedPrefix } from "../../core/bounded-body";
 import { normalizeVisibility, selectVisible } from "../../core/catalog";
 import { createCatalogFlight, type CatalogFlight } from "../../core/catalog-flight";
 import { pickApiKey } from "../../core/credentials";
@@ -235,7 +236,7 @@ function systemTextOf(options: GenerateOptions): string {
 async function readErrorBody(response: Response): Promise<unknown> {
   let text = "";
   try {
-    text = (await response.text()).slice(0, ERROR_BODY_LIMIT);
+    text = await readBoundedPrefix(response, ERROR_BODY_LIMIT);
   } catch {
     return undefined;
   }
@@ -654,8 +655,11 @@ class CommandCodeAdapter extends LlmAdapter implements CatalogModelsPort {
         status: response.status,
       });
     }
-    const payload: unknown = await response.json();
-    return parseCatalog(payload).entries;
+    const result = await readBoundedJsonResult(response, 1024 * 1024);
+    if (result.kind !== "json") {
+      throw new LlmError("Command Code models endpoint returned empty or invalid JSON", "DISCOVERY_FAILED");
+    }
+    return parseCatalog(result.value).entries;
   }
 
   /**

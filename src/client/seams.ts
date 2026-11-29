@@ -1483,61 +1483,89 @@ function createConnectedPageBody(options: ConnectedPageOptions): () => ReactElem
     const waitingVendors = entries.map((entry) => entry.providerId).filter((vendor) => shouldPollLogin(logins[vendor]));
     useEffect(() => {
       if (usage === undefined || waitingVendors.length === 0) return;
-      const timer = setInterval(() => {
+      const inFlight = new Set<string>();
+      const sameLogin = (left: LoginView | undefined, right: LoginView): boolean =>
+        left !== undefined &&
+        left.state === right.state &&
+        left.authUrl === right.authUrl &&
+        left.userCode === right.userCode &&
+        left.expiresAt === right.expiresAt &&
+        left.reason === right.reason &&
+        left.detail === right.detail;
+      const pollOnce = (): void => {
         for (const vendor of waitingVendors) {
-          void remoteValueDetailed<LoginView>(callRemote(() => usage.loginStatus(vendor))).then((detail) => {
-            // 这一拍出发后局面已经收尾（超时/取消/终态）：迟到的响应一律丢掉，
-            // 否则它会把刚收起的等待面板又装回去。
-            if (loginClosed.current[vendor] === true) return;
-            if (!detail.ok || detail.value === undefined) {
-              // 单次失败不该把等待面板打掉（那会让授权链接莫名消失）；连续失败才判成读不到，
-              // 并把原因落到提示里 —— 否则面板会挂到过期，用户以为「链接永远在」。
-              const misses = (loginPollMisses.current[vendor] ?? 0) + 1;
-              loginPollMisses.current[vendor] = misses;
-              if (misses >= LOGIN_POLL_MAX_MISSES) {
-                setLogins((current) => ({ ...current, [vendor]: { state: "failed", reason: "network" } }));
-                setLoginErrors((current) => ({
-                  ...current,
-                  [vendor]: detail.ok ? t("account.loginFailed") : detail.problem,
-                }));
-              }
-              return;
-            }
-            loginPollMisses.current[vendor] = 0;
-            const status = detail.value;
-            if (status.state === "waiting") {
-              // 期限：宿主报了 `expiresAt` 就用它；没报（旧宿主/其它厂商）就按首次观察 + 默认 TTL。
-              // **不登录时状态会一直停在 `waiting`**，所以到期必须由界面自己收尾 ——
-              // 否则授权链接会一直挂着，只能手点取消（实际情况）。
-              const deadline = status.expiresAt ?? loginDeadlines.current[vendor] ?? Date.now() + LOGIN_WAITING_TTL_MS;
-              loginDeadlines.current[vendor] = deadline;
-              if (Date.now() >= deadline) {
-                loginClosed.current[vendor] = true;
-                setLogins((current) => ({ ...current, [vendor]: { state: "failed", reason: "timeout" } }));
-                setLoginErrors((current) => ({ ...current, [vendor]: undefined }));
-                setLoginDismissed((current) => (current[vendor] === undefined ? current : { ...current, [vendor]: false }));
-                loginDeadlines.current[vendor] = undefined;
+          if (inFlight.has(vendor) || loginClosed.current[vendor] === true) continue;
+          inFlight.add(vendor);
+          void remoteValueDetailed<LoginView>(callRemote(() => usage.loginStatus(vendor)))
+            .then((detail) => {
+              // 这一拍出发后局面已经收尾（超时/取消/终态）：迟到的响应一律丢掉，
+              // 否则它会把刚收起的等待面板又装回去。
+              if (loginClosed.current[vendor] === true) return;
+              if (!detail.ok || detail.value === undefined) {
+                // 单次失败不该把等待面板打掉（那会让授权链接莫名消失）；连续失败才判成读不到，
+                // 并把原因落到提示里 —— 否则面板会挂到过期，用户以为「链接永远在」。
+                const misses = (loginPollMisses.current[vendor] ?? 0) + 1;
+                loginPollMisses.current[vendor] = misses;
+                if (misses >= LOGIN_POLL_MAX_MISSES) {
+                  setLogins((current) => ({ ...current, [vendor]: { state: "failed", reason: "network" } }));
+                  setLoginErrors((current) => ({
+                    ...current,
+                    [vendor]: detail.ok ? t("account.loginFailed") : detail.problem,
+                  }));
+                }
                 return;
               }
-              // 用户把弹出的授权窗口关了 = 他不打算继续：收起面板（**不**取消宿主流程 ——
-              // 关闭那一刻他可能刚批准，取消会把成功误杀；流程自己会超时，轮询到终态即止）。
-              if (loginPopup.current?.closed === true) {
-                setLoginDismissed((current) => (current[vendor] === true ? current : { ...current, [vendor]: true }));
+              loginPollMisses.current[vendor] = 0;
+              const status = detail.value;
+              if (status.state === "waiting") {
+                // 期限：宿主报了 `expiresAt` 就用它；没报（旧宿主/其它厂商）就按首次观察 + 默认 TTL。
+                // **不登录时状态会一直停在 `waiting`**，所以到期必须由界面自己收尾 ——
+                // 否则授权链接会一直挂着，只能手点取消（实际情况）。
+                const deadline = status.expiresAt ?? loginDeadlines.current[vendor] ?? Date.now() + LOGIN_WAITING_TTL_MS;
+                loginDeadlines.current[vendor] = deadline;
+                if (Date.now() >= deadline) {
+                  loginClosed.current[vendor] = true;
+                  setLogins((current) => ({ ...current, [vendor]: { state: "failed", reason: "timeout" } }));
+                  setLoginErrors((current) => ({ ...current, [vendor]: undefined }));
+                  setLoginDismissed((current) => (current[vendor] === undefined ? current : { ...current, [vendor]: false }));
+                  loginDeadlines.current[vendor] = undefined;
+                  return;
+                }
+                // 用户把弹出的授权窗口关了 = 他不打算继续：收起面板（**不**取消宿主流程 ——
+                // 关闭那一刻他可能刚批准，取消会把成功误杀；流程自己会超时，轮询到终态即止）。
+                if (loginPopup.current?.closed === true) {
+                  setLoginDismissed((current) => (current[vendor] === true ? current : { ...current, [vendor]: true }));
+                }
+                setLogins((current) => (sameLogin(current[vendor], status) ? current : { ...current, [vendor]: status }));
+                return;
               }
+              // 终态：清理期限与「已收起」，让失败原因/成功都能正常显示。
+              loginClosed.current[vendor] = true;
+              loginDeadlines.current[vendor] = undefined;
+              setLoginDismissed((current) => (current[vendor] === undefined ? current : { ...current, [vendor]: false }));
               setLogins((current) => ({ ...current, [vendor]: status }));
-              return;
-            }
-            // 终态：清理期限与「已收起」，让失败原因/成功都能正常显示。
-            loginClosed.current[vendor] = true;
-            loginDeadlines.current[vendor] = undefined;
-            setLoginDismissed((current) => (current[vendor] === undefined ? current : { ...current, [vendor]: false }));
-            setLogins((current) => ({ ...current, [vendor]: status }));
-            // 登录成功后账号表多了一条/换了密钥：重读一次，别让面板停在旧列表上。
-            if (status.state === "success") bumpAccountRevision(vendor);
-          });
+              // 登录成功后账号表多了一条/换了密钥：重读一次，别让面板停在旧列表上。
+              if (status.state === "success") bumpAccountRevision(vendor);
+            })
+            .finally(() => {
+              inFlight.delete(vendor);
+            });
         }
-      }, LOGIN_POLL_MS);
-      return () => clearInterval(timer);
+      };
+      const timer = setInterval(pollOnce, LOGIN_POLL_MS);
+      const dom = domDocument();
+      const win = (globalThis as { window?: { addEventListener?: (t: string, f: () => void) => void; removeEventListener?: (t: string, f: () => void) => void } }).window;
+      const onResume = (): void => {
+        if (dom?.visibilityState === "hidden") return;
+        pollOnce();
+      };
+      if (typeof dom?.addEventListener === "function") dom.addEventListener("visibilitychange", onResume);
+      if (typeof win?.addEventListener === "function") win.addEventListener("focus", onResume);
+      return () => {
+        clearInterval(timer);
+        if (typeof dom?.removeEventListener === "function") dom.removeEventListener("visibilitychange", onResume);
+        if (typeof win?.removeEventListener === "function") win.removeEventListener("focus", onResume);
+      };
     }, [usage, waitingVendors.join(",")]);
 
     // 侧边栏卡片与中栏面板的注册在 apply 期一次完成（`registerSharedSurfaces`，常驻），

@@ -21,6 +21,7 @@ import type {
 } from "@deepseek-ai/dsh-llm";
 
 import type { AccountPort, AccountView, FailureKind, CatalogEntry, CatalogModel, CatalogModelsPort, QuotaPort, Rejection } from "../../core/adapter";
+import { readBoundedJsonResult, readBoundedPrefix } from "../../core/bounded-body";
 import { normalizeVisibility, selectVisible } from "../../core/catalog";
 import { createCatalogFlight, type CatalogFlight } from "../../core/catalog-flight";
 import { pickApiKey } from "../../core/credentials";
@@ -501,7 +502,7 @@ function systemTextOf(options: GenerateOptions): string {
 async function readErrorBody(response: Response): Promise<unknown> {
   let text = "";
   try {
-    text = (await response.text()).slice(0, ERROR_BODY_LIMIT);
+    text = await readBoundedPrefix(response, ERROR_BODY_LIMIT);
   } catch {
     return undefined;
   }
@@ -1023,8 +1024,11 @@ class OpenDesignAdapter extends LlmAdapter implements CatalogModelsPort {
         status: response.status,
       });
     }
-    const payload: unknown = await response.json();
-    return parseCatalog(payload).entries;
+    const result = await readBoundedJsonResult(response, 1024 * 1024);
+    if (result.kind !== "json") {
+      throw new LlmError("Open Design models endpoint returned empty or invalid JSON", "DISCOVERY_FAILED");
+    }
+    return parseCatalog(result.value).entries;
   }
 
   /**
