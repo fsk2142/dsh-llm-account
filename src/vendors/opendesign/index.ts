@@ -1021,6 +1021,7 @@ let velaSummaryCache: { key: string; at: number; value: unknown } | undefined;
 interface VelaSharedFlight {
   controller: AbortController;
   waiters: number;
+  settled: boolean;
   promise: Promise<unknown>;
 }
 
@@ -1036,8 +1037,20 @@ async function sharedVela<T>(
   let shared = velaSharedFlights.get(key);
   if (shared === undefined) {
     const controller = new AbortController();
-    const promise = Promise.resolve().then(() => start(controller.signal));
-    shared = { controller, waiters: 0, promise };
+    const entry: VelaSharedFlight = {
+      controller,
+      waiters: 0,
+      settled: false,
+      promise: undefined as unknown as Promise<unknown>,
+    };
+    const promise = Promise.resolve()
+      .then(() => start(controller.signal))
+      .finally(() => {
+        entry.settled = true;
+      });
+    void promise.catch(() => {});
+    entry.promise = promise;
+    shared = entry;
     velaSharedFlights.set(key, shared);
   }
   shared.waiters += 1;
@@ -1056,7 +1069,7 @@ async function sharedVela<T>(
     flight.waiters -= 1;
     if (flight.waiters === 0 && velaSharedFlights.get(key) === flight) {
       velaSharedFlights.delete(key);
-      flight.controller.abort(new Error("all vela readers left"));
+      if (!flight.settled) flight.controller.abort(new Error("all vela readers left"));
     }
   }
 }
@@ -1070,7 +1083,8 @@ async function velaIdentityViaCli(signal?: AbortSignal): Promise<string | undefi
   const key = `${vela}\n${stamp ?? ""}`;
   if (stamp !== undefined && velaWhoamiCache?.key === key) return velaWhoamiCache.id;
   try {
-    return await sharedVela(key, async (sharedSignal) => {
+    // 子命令前缀隔离：避免与 `velaSummary` 共用 `velaSharedFlights` 时发生键碰撞。
+    return await sharedVela(`whoami\n${key}`, async (sharedSignal) => {
       const child = spawnVela(vela, ["whoami"]);
       const run = await collectVelaRun(child, VELA_PREFLIGHT_TIMEOUT_MS, sharedSignal);
       if (run.aborted || run.code !== 0) return undefined;
@@ -1104,7 +1118,8 @@ async function velaSummary(signal?: AbortSignal): Promise<unknown | undefined> {
     return velaSummaryCache.value;
   }
   try {
-    return await sharedVela(key, async (sharedSignal) => {
+    // 子命令前缀隔离：避免与 `velaIdentityViaCli` 共用 `velaSharedFlights` 时发生键碰撞。
+    return await sharedVela(`summary\n${key}`, async (sharedSignal) => {
       let child: ReturnType<typeof spawn>;
       try {
         child = spawnVela(vela, ["billing", "summary", "--format", "json"]);

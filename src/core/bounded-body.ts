@@ -48,14 +48,6 @@ export class BodyTooLargeError extends Error {
 }
 
 /**
- * 读一段有界的响应文本。
- *
- * @param response - 已拿到响应头的响应。
- * @param limit - 允许的最大**UTF-8 字节**数。
- * @returns 正文文本（可能是空串）。
- * @throws {@link BodyTooLargeError} 超过上限时。抛出前已取消正文读取。
- */
-/**
  * 读一段最多 `limit` UTF-8 字节的响应前缀：到达上限即刻取消底层流并返回已读前缀，
  * 不抛 {@link BodyTooLargeError}。适用于错误正文诊断等「只需要前面一段」的场景。
  * @param response - 已拿到响应头的响应。
@@ -96,6 +88,14 @@ export async function readBoundedPrefix(response: Response, limit: number): Prom
   return new TextDecoder().decode(Buffer.concat(chunks, total));
 }
 
+/**
+ * 读一段有界的响应文本。
+ *
+ * @param response - 已拿到响应头的响应。
+ * @param limit - 允许的最大**UTF-8 字节**数。
+ * @returns 正文文本（可能是空串）。
+ * @throws {@link BodyTooLargeError} 超过上限时。抛出前已取消正文读取。
+ */
 export async function readBoundedText(response: Response, limit: number): Promise<string> {
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > limit) {

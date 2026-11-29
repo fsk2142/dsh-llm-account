@@ -25,6 +25,7 @@ vi.mock("../../src/vendors/opendesign/login", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/vendors/opendesign/login")>();
   return {
     ...actual,
+    defaultProfilePath: () => "C:\\dsh-no-profile\\config.json",
     findVelaBinary: mocks.findVelaBinary,
     collectVelaRun: mocks.collectVelaRun,
   };
@@ -205,6 +206,37 @@ describe("Open Design 入口复用 vela spawnOptionsFor", () => {
     const [, snapshot] = await Promise.all([firstRead.catch(() => undefined), secondRead]);
     expect(snapshot.plan).toMatchObject({ id: "go" });
     expect(mocks.spawn).toHaveBeenCalledTimes(3);
+  });
+
+  it("whoami 与 summary 并发时不会共用同一单飞 Promise", async () => {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true, enumerable: true });
+    mocks.findVelaBinary.mockReturnValue("C:\\npm\\vela-flight.cmd");
+    let releaseSummary: (() => void) | undefined;
+    mocks.collectVelaRun.mockImplementation((child: { args: readonly string[] }) => {
+      if (child.args[0] === "whoami") return Promise.resolve(completed("person@example.test\nID: same-user\n"));
+      if (child.args[1] === "summary") {
+        return new Promise((resolve) => {
+          releaseSummary = () => resolve(completed(JSON.stringify({ membershipTier: "go" })));
+        });
+      }
+      return Promise.resolve(completed(JSON.stringify({ codingPlan: { tier: "go", windows: [] } })));
+    });
+
+    const bundle = applyWithWorkspace();
+    const first = bundle.quota.snapshot("OPENDESIGN_API_KEY");
+    void first.catch(() => undefined);
+    await vi.waitFor(() =>
+      expect(mocks.collectVelaRun.mock.calls.some((call) => (call[0] as { args: string[] }).args[1] === "summary")).toBe(true),
+    );
+
+    const second = bundle.quota.snapshot("OPENDESIGN_API_KEY");
+    void second.catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    releaseSummary?.();
+    await Promise.all([first.catch(() => undefined), second.catch(() => undefined)]);
+
+    const whoamiCalls = mocks.collectVelaRun.mock.calls.filter((call) => (call[0] as { args: string[] }).args[0] === "whoami");
+    expect(whoamiCalls, "summary 的单飞结果不能被 whoami 复用").toHaveLength(2);
   });
 
   it("preflight 同步 spawn 抛错时收敛为可诊断失败，不拒绝整个 snapshot", async () => {
