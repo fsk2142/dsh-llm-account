@@ -2117,3 +2117,12 @@ network 失败时只记**本家**，换模型时只排除「最近 60 秒内失�
 
 验证：`tsc` 干净；**213 文件 / 2,267 用例通过（2 条按平台 skip）**；构建、`git diff --check`、
 清洗 dry-run 均通过。
+
+---
+
+## v2.5.4（2026-11-29）· Windows vela、账本恢复与并发缓存收敛
+
+- **Windows vela shim 兼容**：Open Design 三条 CLI 读取路径统一复用 `spawnOptionsFor`，无扩展名路径优先命中同目录 `.cmd`/`.bat`/`.exe`，`velaPreflight` 同步 spawn 异常收敛为诊断失败。
+- **账本与传输边界**：`RequestDeadline` 统一使用构造时注入时钟；`ledger` 目录创建失败可自愈重试，`clear()` 失败向调用方透传但不毒化后续写队列；120 日文件读取改为 8 并发并淘汰过期窗口缓存。
+- **连接提速与资源收敛**：OpenCode `models.dev` 元数据拆出 6 小时 ETag/SWR 长缓存；Open Design `getSummary` 与 HTTP 周期额度并行读取，`vela whoami` / `summary` 按文件指纹单飞缓存（子命令前缀隔离）；`UsageRemote.status` 按厂商单飞去重；客户端登录轮询切回窗口立即检查并跳过无变化重绘；错误正文与目录/额度响应统一切入 `bounded-body.ts`。
+- **发版门禁与仓库卫生**：清理根目录 `$null` 残留与 16 个缺失末尾换行文件，`scripts/release.mjs` 写入版本号前先执行换行预检。

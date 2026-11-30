@@ -228,4 +228,89 @@ describe("F01 · 取消只影响自己", () => {
     expect(calls, "取消后能重新取到目录").toBeGreaterThanOrEqual(1);
     expect(after[0]?.entry.id, "拿得到结果").toBeTruthy();
   });
+
+  it("fetchImpl 同步抛错不会让元数据单飞永久卡死", async () => {
+    let metadataCalls = 0;
+    let syncThrow = true;
+    // 必须是**非 async** 函数才会真正同步抛错：`async` 包装会把它变成 rejected promise。
+    const fetchImpl = ((url: string) => {
+      if (String(url).includes("models.dev")) {
+        metadataCalls += 1;
+        if (syncThrow) throw new Error("synchronous transport failure");
+        return Promise.resolve(new Response(JSON.stringify({ "opencode-go": { models: {} } }), { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({ data: [{ id: "m-sync", name: "m-sync" }] }), { status: 200 }));
+    }) as unknown as typeof fetch;
+
+    let clock = 1_000_000;
+    const catalog = createOpencodeCatalog({ baseUrl: BASE, fetchImpl, ttlMs: TTL, now: () => clock });
+
+    await catalog.list();
+    await settle();
+    expect(metadataCalls).toBe(1);
+
+    // 退避结束后必须重新尝试（旧实现会把已 settle 的 promise 永久留在 metadataFlight 上）。
+    syncThrow = false;
+    clock += 11 * 60_000;
+    await catalog.list(undefined, true);
+    await settle();
+    expect(metadataCalls, "第一次同步抛错后仍须能重新请求元数据").toBe(2);
+  });
+
+  it("metadata 刷新失败后 10 分钟内退避，超过 24 小时最大陈旧期则退回清单事实", async () => {
+    let clock = 1_000_000;
+    let metadataCalls = 0;
+    let metadataStatus = 200;
+    const fetchImpl = (async (url: string) => {
+      if (String(url).includes("models.dev")) {
+        metadataCalls += 1;
+        if (metadataStatus !== 200) return new Response("{}", { status: metadataStatus });
+        return new Response(
+          JSON.stringify({ "opencode-go": { models: { "m-meta": { limit: { context: 512_000, output: 8192 } } } } }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ data: [{ id: "m-meta", limit: { context: 128_000, output: 4096 } }] }), {
+        status: 200,
+      });
+    }) as unknown as typeof fetch;
+
+    const catalog = createOpencodeCatalog({
+      baseUrl: BASE,
+      fetchImpl,
+      ttlMs: TTL,
+      now: () => clock,
+    });
+
+    const initial = await catalog.list();
+    expect(initial[0]?.entry.contextWindow).toBe(512_000);
+    expect(metadataCalls).toBe(1);
+
+    // 7 小时后 metadata TTL 到期，但本次 models.dev 返回 500：触发 10 分钟退避，仍保留未超 24h 的旧元数据。
+    clock += 7 * 60 * 60_000;
+    metadataStatus = 500;
+    const staleOk = await catalog.list(undefined, true);
+    await settle();
+    expect(staleOk[0]?.entry.contextWindow).toBe(512_000);
+    expect(metadataCalls).toBe(2);
+
+    // 退避期（2 分钟后）再次 fresh 刷新：不再重复打 models.dev。
+    clock += 2 * 60_000;
+    await catalog.list(undefined, true);
+    await settle();
+    expect(metadataCalls).toBe(2);
+
+    // 退避结束后必须真的重试（回归保护：`>=` 写成 `>` 或把退避塞进缓存分支都会被打红）。
+    clock += 9 * 60_000;
+    await catalog.list(undefined, true);
+    await settle();
+    expect(metadataCalls, "退避结束后应重新请求元数据").toBe(3);
+
+    // 超过 24 小时最大陈旧期：退回网关 `/models` 清单自己的上下文上限。
+    clock += 18 * 60 * 60_000;
+    const tooStale = await catalog.list(undefined, true);
+    await settle();
+    expect(tooStale[0]?.entry.contextWindow).toBe(128_000);
+    expect(metadataCalls).toBe(4);
+  });
 });

@@ -593,3 +593,18 @@ it("HTTP 失败时**退回 vela**，那时才过身份闸门", async () => {
   expect(velaPreflight).not.toHaveBeenCalled();
   expect(snapshot.failures.join(" ")).toContain("不是同一个人");
 });
+
+it("账单摘要失败时记入 failuresFatal，且 workspaceIdOf 抛错不拖垮整个 snapshot", async () => {
+  const fetchImpl = scriptedFetch([() => new Response("nope", { status: 403 })]);
+  const quota = createOpenDesignQuota(
+    deps(fetchImpl, {
+      workspaceIdOf: async () => {
+        throw new Error("workspace lookup failed");
+      },
+    }),
+  );
+
+  const snapshot = await quota.snapshot();
+  expect(snapshot.failures.some((line) => line.includes("账单摘要读取失败"))).toBe(true);
+  expect(snapshot.failuresFatal?.some((line) => line.includes("账单摘要读取失败"))).toBe(true);
+});

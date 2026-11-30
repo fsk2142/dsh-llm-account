@@ -17,7 +17,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { BodyTooLargeError, readBoundedJson, readBoundedText } from "../../src/core/bounded-body";
+import { BodyTooLargeError, readBoundedJson, readBoundedPrefix, readBoundedText } from "../../src/core/bounded-body";
 
 /** 一个分块流；记录被读了几次、是否被 cancel。 */
 function chunked(
@@ -120,5 +120,22 @@ describe("BodyTooLargeError · 诊断信息", () => {
     expect(error.received).toBe(4096);
     expect(error.message).toContain("1024");
     expect(error.message).toContain("4096");
+  });
+});
+
+describe("readBoundedPrefix · 中途断流保留已读前缀", () => {
+  it("读取流中途报错时仍返回已收到的诊断前缀", async () => {
+    const encoder = new TextEncoder();
+    // `controller.error()` 会丢弃已 enqueue 的块，所以必须先让第一个块被读走，
+    // 下一次 `pull` 才报错 —— 那正是「读了一段，然后连接被重置」的真实时序。
+    let pulls = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        if (pulls === 1) controller.enqueue(encoder.encode('{"error":{"message":"partial'));
+        else controller.error(new Error("connection reset"));
+      },
+    });
+    await expect(readBoundedPrefix(new Response(stream), 1024)).resolves.toBe('{"error":{"message":"partial');
   });
 });

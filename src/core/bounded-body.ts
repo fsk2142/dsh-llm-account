@@ -69,8 +69,16 @@ export async function readBoundedPrefix(response: Response, limit: number): Prom
   let total = 0;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
-      if (done === true) break;
+      // 不用 `ReadableStreamReadResult`：本项目只装 ES2023 lib（无 DOM），该全局类型不存在。
+      let step: { done: boolean; value?: Uint8Array | undefined };
+      try {
+        step = await reader.read();
+      } catch {
+        // 中途断流时保留已读前缀，避免诊断信息全丢。
+        break;
+      }
+      if (step.done === true) break;
+      const value = step.value;
       if (value === undefined || value.byteLength === 0) continue;
       const remaining = limit - total;
       if (value.byteLength >= remaining) {

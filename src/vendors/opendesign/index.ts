@@ -1011,8 +1011,9 @@ async function velaProfileStamp(): Promise<string | undefined> {
   }
 }
 
-/** `vela whoami` 按 CLI 路径 + 登录态文件指纹缓存，避免多账号/定时轮询反复起子进程。 */
-let velaWhoamiCache: { key: string; id: string } | undefined;
+/** `vela whoami` 按 CLI 路径 + 登录态文件指纹缓存（带 5 分钟 TTL，避免会话吊销后长期复用）。 */
+const VELA_WHOAMI_TTL_MS = 5 * 60_000;
+let velaWhoamiCache: { key: string; at: number; id: string } | undefined;
 
 /** `vela billing summary` 短 TTL + 单飞缓存，按 CLI 路径与登录态指纹自动失效。 */
 const VELA_SUMMARY_TTL_MS = 30_000;
@@ -1081,7 +1082,9 @@ async function velaIdentityViaCli(signal?: AbortSignal): Promise<string | undefi
   if (vela === undefined) return undefined;
   const stamp = await velaProfileStamp();
   const key = `${vela}\n${stamp ?? ""}`;
-  if (stamp !== undefined && velaWhoamiCache?.key === key) return velaWhoamiCache.id;
+  if (stamp !== undefined && velaWhoamiCache?.key === key && Date.now() - velaWhoamiCache.at < VELA_WHOAMI_TTL_MS) {
+    return velaWhoamiCache.id;
+  }
   try {
     // 子命令前缀隔离：避免与 `velaSummary` 共用 `velaSharedFlights` 时发生键碰撞。
     return await sharedVela(`whoami\n${key}`, async (sharedSignal) => {
@@ -1092,7 +1095,7 @@ async function velaIdentityViaCli(signal?: AbortSignal): Promise<string | undefi
       const matched = /^ID:\s*(\S+)\s*$/m.exec(run.stdout);
       const id = matched === null ? undefined : normalizeKey(matched[1]);
       // 失败不缓存：瞬时 spawn/退出错误不能把身份闸门永久锁在「不知道」。
-      if (stamp !== undefined && id !== undefined) velaWhoamiCache = { key, id };
+      if (stamp !== undefined && id !== undefined) velaWhoamiCache = { key, at: Date.now(), id };
       return id;
     }, signal);
   } catch {

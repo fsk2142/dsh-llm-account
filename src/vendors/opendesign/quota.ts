@@ -703,7 +703,10 @@ export function createOpenDesignQuota(deps: OpenDesignQuotaDeps): QuotaPort {
       const workspacePromise =
         ref === undefined
           ? Promise.resolve(undefined)
-          : Promise.resolve(deps.workspaceIdOf(ref, signal)).then((value) => normalizeKey(value));
+          : Promise.resolve()
+              .then(() => deps.workspaceIdOf(ref, signal))
+              .then((value) => normalizeKey(value))
+              .catch(() => undefined);
       const httpPreflightPromise = workspacePromise.then(async (resolvedWorkspace) => {
         if (resolvedWorkspace === undefined || ref === undefined || deps.preflightHttp === undefined) return undefined;
         return tryHttpPreflight(resolvedWorkspace, key, deps, signal);
@@ -757,15 +760,14 @@ export function createOpenDesignQuota(deps: OpenDesignQuotaDeps): QuotaPort {
         // 一个没救（这个账号从来没配过控制面密钥）。旧文案只有后半句，
         // 用户切到那个账号只看到「额度读不到」，不知道该登一次还是该换账号。
         const kind = ref === undefined || deps.controlKeyKind === undefined ? undefined : await deps.controlKeyKind(ref, signal);
-        if (kind === "inference-only" || kind === "none") {
-          failures.push(
-            kind === "inference-only"
-              ? "这个账号只有推理密钥（sk-amr…），没有控制面密钥（vela_ctrl…），所以读不到余额与周期额度。这条链只认控制面密钥 —— 请用**网页登录**重新登录这个账号一次，它会把这个账号的 vela_ctrl… 自动导入；重试或换密钥都无效。"
-              : "这个账号还没有任何可用密钥：余额与周期额度需要控制面密钥（vela_ctrl…），请用网页登录登录一次，或在设置里填一把 API key 用于推理。",
-          );
-        } else {
-          failures.push(`账单摘要读取失败（${readProblem ?? "没有返回数据"}）：套餐信息与额度换算单位暂时缺失`);
-        }
+        const summaryFailure =
+          kind === "inference-only"
+            ? "这个账号只有推理密钥（sk-amr…），没有控制面密钥（vela_ctrl…），所以读不到余额与周期额度。这条链只认控制面密钥 —— 请用**网页登录**重新登录这个账号一次，它会把这个账号的 vela_ctrl… 自动导入；重试或换密钥都无效。"
+            : kind === "none"
+              ? "这个账号还没有任何可用密钥：余额与周期额度需要控制面密钥（vela_ctrl…），请用网页登录登录一次，或在设置里填一把 API key 用于推理。"
+              : `账单摘要读取失败（${readProblem ?? "没有返回数据"}）：套餐信息与额度换算单位暂时缺失`;
+        failures.push(summaryFailure);
+        fatal.push(summaryFailure);
       }
       let preflight: unknown;
       if (workspaceId !== undefined && ref !== undefined && (deps.preflightHttp !== undefined || deps.preflight !== undefined)) {

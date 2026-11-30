@@ -48,6 +48,10 @@ const METADATA_BUDGET_MS = 4_000;
 
 /** models.dev 元数据的独立缓存时长：6 小时（与 5 分钟的 `/models` 清单 TTL 解耦）。 */
 const DEFAULT_METADATA_TTL_MS = 6 * 60 * 60_000;
+/** 元数据刷新失败后的退避窗口：10 分钟内不再重打 5.7 MB 端点。 */
+const DEFAULT_METADATA_BACKOFF_MS = 10 * 60_000;
+/** 元数据最大陈旧期：超过 24 小时仍未刷新成功时退回 `/models` 清单事实。 */
+const DEFAULT_METADATA_MAX_STALE_MS = 24 * 60 * 60_000;
 import type { OpencodeApi } from "./protocol";
 
 /** models.dev 里这条网关的 provider 键（旧插件 `record(body)["opencode-go"]` 第 6169 行）。 */
@@ -453,7 +457,9 @@ export function createOpencodeCatalog(input: {
   /** 当前共享的在途加载（并发去重）。 */
   let current: CatalogLoad | undefined;
   /** models.dev 元数据的独立长缓存：避免每 5 分钟重下并解析 5.7 MB JSON。 */
-  let metadataCache: { value: Map<string, ModelMetadata>; expiresAt: number; etag?: string } | undefined;
+  let metadataCache: { value: Map<string, ModelMetadata>; fetchedAt: number; expiresAt: number; etag?: string } | undefined;
+  /** 元数据失败退避截止时刻：退避期内不再发起 5.7 MB 请求。 */
+  let metadataBackoffUntil = 0;
   /** 元数据单飞指针：冷启动或后台刷新期间并发复用同一请求。 */
   let metadataFlight: Promise<Map<string, ModelMetadata>> | undefined;
 
@@ -501,10 +507,22 @@ export function createOpencodeCatalog(input: {
     return parsed.entries;
   };
 
+  const currentMetadataValue = (stamp: number): Map<string, ModelMetadata> => {
+    if (metadataCache === undefined) return new Map();
+    return stamp - metadataCache.fetchedAt < DEFAULT_METADATA_MAX_STALE_MS ? metadataCache.value : new Map();
+  };
+
   const fetchMetadata = (): Promise<Map<string, ModelMetadata>> => {
     if (metadataFlight !== undefined) return metadataFlight;
     let flight: Promise<Map<string, ModelMetadata>> | undefined;
-    flight = (async (): Promise<Map<string, ModelMetadata>> => {
+    /**
+     * 用 `Promise.resolve().then(...)` 而不是立即调用 async IIFE：后者若在**同步段**抛错
+     * （宿主注入的 fetch 可能同步 throw），`finally` 会在 `metadataFlight = flight` 之前执行，
+     * 于是指针既没清掉也没被替换 —— 已 settle 的 promise 会被永久复用，元数据再也不刷新。
+     * 包一层微任务后 `finally` 必然晚于赋值。
+     */
+    flight = Promise.resolve().then(async (): Promise<Map<string, ModelMetadata>> => {
+      let succeeded = false;
       try {
         const { url, headers } = metadataRequest();
         const requestHeaders: Record<string, string> = { ...headers };
@@ -514,31 +532,46 @@ export function createOpencodeCatalog(input: {
           // 元数据是跨代际共享的建议性数据：只受自己的超时约束，不继承任何目录 waiter 的 signal。
           signal: AbortSignal.timeout(metadataBudgetMs),
         });
+        const stamp = now();
         if (response.status === 304 && metadataCache !== undefined) {
           metadataCache = {
             ...metadataCache,
-            expiresAt: now() + DEFAULT_METADATA_TTL_MS,
+            fetchedAt: stamp,
+            expiresAt: stamp + DEFAULT_METADATA_TTL_MS,
           };
+          succeeded = true;
+          metadataBackoffUntil = 0;
           return metadataCache.value;
         }
-        if (!response.ok) return metadataCache?.value ?? new Map();
+        if (!response.ok) return currentMetadataValue(stamp);
         const parsed = parseModelMetadata(await readJsonBounded(response, METADATA_MAX_BYTES));
         if (parsed.size > 0) {
           const etag = response.headers.get("etag") ?? metadataCache?.etag;
           metadataCache = {
             value: parsed,
-            expiresAt: now() + DEFAULT_METADATA_TTL_MS,
+            fetchedAt: stamp,
+            expiresAt: stamp + DEFAULT_METADATA_TTL_MS,
             ...(etag === undefined ? {} : { etag }),
           };
+          succeeded = true;
+          metadataBackoffUntil = 0;
+          return parsed;
         }
-        return parsed.size > 0 ? parsed : (metadataCache?.value ?? parsed);
+        return currentMetadataValue(stamp);
       } catch {
-        // 元数据是建议性的：拿不到就用上一份缓存或清单事实。
-        return metadataCache?.value ?? new Map();
+        // 元数据是建议性的：拿不到就用未超最大陈旧期的缓存或退回清单事实。
+        return currentMetadataValue(now());
       } finally {
+        if (!succeeded) {
+          const retryAt = now() + DEFAULT_METADATA_BACKOFF_MS;
+          metadataBackoffUntil = retryAt;
+          if (metadataCache !== undefined && metadataCache.expiresAt < retryAt) {
+            metadataCache = { ...metadataCache, expiresAt: retryAt };
+          }
+        }
         if (metadataFlight === flight) metadataFlight = undefined;
       }
-    })();
+    });
     metadataFlight = flight;
     return flight;
   };
@@ -546,11 +579,12 @@ export function createOpencodeCatalog(input: {
   const metadata = async (): Promise<Map<string, ModelMetadata>> => {
     const stamp = now();
     if (metadataCache !== undefined) {
-      if (stamp < metadataCache.expiresAt) return metadataCache.value;
-      // 过期后走 stale-while-revalidate：立刻返回旧元数据不阻塞目录刷新，后台静默更新。
-      void fetchMetadata();
-      return metadataCache.value;
+      if (stamp < metadataCache.expiresAt) return currentMetadataValue(stamp);
+      // 过期后走 stale-while-revalidate：退避期内不重打端点；超 24h 最大陈旧期时退回清单事实。
+      if (stamp >= metadataBackoffUntil) void fetchMetadata();
+      return currentMetadataValue(stamp);
     }
+    if (stamp < metadataBackoffUntil) return new Map();
     return fetchMetadata();
   };
 

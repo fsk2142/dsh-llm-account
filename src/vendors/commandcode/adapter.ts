@@ -236,7 +236,7 @@ function systemTextOf(options: GenerateOptions): string {
 async function readErrorBody(response: Response): Promise<unknown> {
   let text = "";
   try {
-    text = await readBoundedPrefix(response, ERROR_BODY_LIMIT);
+    text = await readBoundedPrefix(response, ERROR_BODY_LIMIT * 3);
   } catch {
     return undefined;
   }

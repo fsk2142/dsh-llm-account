@@ -1142,6 +1142,8 @@ function createConnectedPageBody(options: ConnectedPageOptions): () => ReactElem
      * 闪回来）。收尾之后一律不再采纳 `waiting`。
      */
     const loginClosed = useRef<Record<string, boolean | undefined>>({});
+    /** 登录尝试代际（按厂商）：取消或重登后递增，防止迟到轮询/启动响应串台。 */
+    const loginAttemptSeq = useRef<Record<string, number>>({});
 
     /** 采纳一次发现结果：页面状态与侧边栏开关存储（同一来源、两个消费者）。 */
     const adopt = (discovery: VendorDiscovery): void => {
@@ -1483,6 +1485,8 @@ function createConnectedPageBody(options: ConnectedPageOptions): () => ReactElem
     const waitingVendors = entries.map((entry) => entry.providerId).filter((vendor) => shouldPollLogin(logins[vendor]));
     useEffect(() => {
       if (usage === undefined || waitingVendors.length === 0) return;
+      let active = true;
+      let lastPollAt = 0;
       const inFlight = new Set<string>();
       const sameLogin = (left: LoginView | undefined, right: LoginView): boolean =>
         left !== undefined &&
@@ -1492,15 +1496,20 @@ function createConnectedPageBody(options: ConnectedPageOptions): () => ReactElem
         left.expiresAt === right.expiresAt &&
         left.reason === right.reason &&
         left.detail === right.detail;
-      const pollOnce = (): void => {
+      const pollOnce = (fromResume = false): void => {
+        if (!active) return;
+        const now = Date.now();
+        if (fromResume && now - lastPollAt < 1_000) return;
+        let dispatched = false;
         for (const vendor of waitingVendors) {
           if (inFlight.has(vendor) || loginClosed.current[vendor] === true) continue;
+          const seq = loginAttemptSeq.current[vendor] ?? 0;
+          dispatched = true;
           inFlight.add(vendor);
           void remoteValueDetailed<LoginView>(callRemote(() => usage.loginStatus(vendor)))
             .then((detail) => {
-              // 这一拍出发后局面已经收尾（超时/取消/终态）：迟到的响应一律丢掉，
-              // 否则它会把刚收起的等待面板又装回去。
-              if (loginClosed.current[vendor] === true) return;
+              // effect 已拆除、局面已收尾或已开启新一轮登录：迟到的响应一律丢掉。
+              if (!active || loginClosed.current[vendor] === true || (loginAttemptSeq.current[vendor] ?? 0) !== seq) return;
               if (!detail.ok || detail.value === undefined) {
                 // 单次失败不该把等待面板打掉（那会让授权链接莫名消失）；连续失败才判成读不到，
                 // 并把原因落到提示里 —— 否则面板会挂到过期，用户以为「链接永远在」。
@@ -1551,17 +1560,19 @@ function createConnectedPageBody(options: ConnectedPageOptions): () => ReactElem
               inFlight.delete(vendor);
             });
         }
+        if (dispatched) lastPollAt = now;
       };
-      const timer = setInterval(pollOnce, LOGIN_POLL_MS);
+      const timer = setInterval(() => pollOnce(false), LOGIN_POLL_MS);
       const dom = domDocument();
       const win = (globalThis as { window?: { addEventListener?: (t: string, f: () => void) => void; removeEventListener?: (t: string, f: () => void) => void } }).window;
       const onResume = (): void => {
         if (dom?.visibilityState === "hidden") return;
-        pollOnce();
+        pollOnce(true);
       };
       if (typeof dom?.addEventListener === "function") dom.addEventListener("visibilitychange", onResume);
       if (typeof win?.addEventListener === "function") win.addEventListener("focus", onResume);
       return () => {
+        active = false;
         clearInterval(timer);
         if (typeof dom?.removeEventListener === "function") dom.removeEventListener("visibilitychange", onResume);
         if (typeof win?.removeEventListener === "function") win.removeEventListener("focus", onResume);
@@ -1691,7 +1702,10 @@ function createConnectedPageBody(options: ConnectedPageOptions): () => ReactElem
     const beginLogin = (vendor: string): void => {
       // 连点两次不该堆出两个窗口：先关掉上一次的占位窗口。
       closeLoginWindow(loginPopup.current);
-      // 新的一次尝试：解除"已收尾"（上一次的迟到响应不该再被采纳）。
+      // 新的一次尝试：递增代际、清零失败计数并解除"已收尾"。
+      const seq = (loginAttemptSeq.current[vendor] ?? 0) + 1;
+      loginAttemptSeq.current[vendor] = seq;
+      loginPollMisses.current[vendor] = 0;
       loginClosed.current[vendor] = false;
       const popup = openLoginWindow();
       loginPopup.current = popup;
@@ -1707,6 +1721,10 @@ function createConnectedPageBody(options: ConnectedPageOptions): () => ReactElem
         return;
       }
       void remoteValueDetailed<LoginView>(remote).then((detail) => {
+        if ((loginAttemptSeq.current[vendor] ?? 0) !== seq) {
+          closeLoginWindow(popup);
+          return;
+        }
         setLoginStarting((current) => ({ ...current, [vendor]: false }));
         if (!detail.ok || detail.value === undefined) {
           // 调用失败（宿主侧装配故障 / 形状不认识）：关掉占位窗口，把原因记下来。
@@ -1746,6 +1764,7 @@ function createConnectedPageBody(options: ConnectedPageOptions): () => ReactElem
     const cancelLogin = (vendor: string): void => {
       closeLoginWindow(loginPopup.current);
       loginPopup.current = undefined;
+      loginAttemptSeq.current[vendor] = (loginAttemptSeq.current[vendor] ?? 0) + 1;
       loginClosed.current[vendor] = true;
       loginPollMisses.current[vendor] = 0;
       loginDeadlines.current[vendor] = undefined;
