@@ -56,7 +56,7 @@ const NODE_BUILTINS = [
   "module", "net", "os", "path", "process", "stream", "url", "util", "worker_threads", "zlib",
 ];
 
-const BUILD_HINT = "lib/ is missing or stale — run `pnpm build` before `pnpm test` (lib/ is a gitignored build artifact).";
+const BUILD_HINT = "lib/ is missing or stale — run `pnpm build` before `pnpm test` (lib/ is a COMMITTED build artifact; see .gitignore).";
 
 /** The bundle is a build artifact, so a missing file must fail with the fix, not a bare ENOENT. */
 function readBundle(path: string): string {

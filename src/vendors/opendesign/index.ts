@@ -1,5 +1,5 @@
 /**
- * Open Design 入口：一行装配（施工单 §2.8，逐句对照 `opencode/index.ts` 的顺序）。
+ * Open Design 入口：一行装配（逐句对照 `opencode/index.ts` 的顺序）。
  *
  * 厂商事实与命名见 `docs/vendors.md`：推理走
  * `amr-link.open-design.ai`（OpenAI Chat Completions，runtime key），额度/账单走
@@ -92,7 +92,7 @@ export const name = "llm-opendesign";
 /** 本行需要的宿主服务：只声明 `llm`（设置与凭据按需现取，缺席时各自报错/降级）。 */
 export const inject = ["llm"];
 
-/** provider 路由 id（施工单 §1，全局约束，不得更改）。 */
+/** provider 路由 id（全局约束，不得更改）。 */
 export const PROVIDER_ID = "opendesign";
 
 /** 意图日志在设置文档里的隐藏字段（与另两行同一个字段名）。 */

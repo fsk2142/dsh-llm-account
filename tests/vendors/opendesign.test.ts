@@ -183,7 +183,7 @@ function fakeCredentials(initial: Readonly<Record<string, string>> = {}): {
   };
 }
 
-/** 用户现有的 Open Design 配置形状（施工单 §2.4 的文档字段子集）。 */
+  /** 用户现有的 Open Design 配置形状（见 `docs/vendors.md` 的「命名与全局决定」）。 */
 const SHAPE = {
   enabled: true,
   apiKeyEnv: "OPENDESIGN_API_KEY",

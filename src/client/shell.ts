@@ -52,8 +52,8 @@ export const PAGE_ORDER = 12;
  *   `requestTimeoutMs` / `streamIdleTimeoutMs` (advanced);
  * - opendesign declares `showSidebarQuota` / `quotaRefreshMinutes` / `workspaceId`
  *   (integrations) and `baseURL` / `walletBase` / `requestTimeoutMs` /
- *   `streamIdleTimeoutMs` (advanced) — 2026-10-18 第三家，施工单
- *   `docs/vendors.md` §3.3。
+ *   `streamIdleTimeoutMs` (advanced) — 2026-10-18 新增的第三家；
+ *   字段与默认值见 `docs/vendors.md` 的「命名与全局决定」。
  *
  * **No privacy group for either vendor** (Ruling 23): plan 1a deliberately left
  * `zdr` and `webSearch` out of the commandcode Config schema (see that entry's

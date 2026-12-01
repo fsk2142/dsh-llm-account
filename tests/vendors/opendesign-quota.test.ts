@@ -1,7 +1,7 @@
 /**
  * Open Design 额度归一化测试（`toQuotaSnapshot` / `createOpenDesignQuota`）。
  *
- * 覆盖厂商事实（施工单 §0、§2.5）对应的三条口径：
+ * 覆盖厂商事实（见 `docs/vendors.md` 的「厂商事实」）对应的三条口径：
  * 1. 有 `creditsPerUsd` → 美元口径的 `used`/`cap`（带 `unit: "usd"`）；
  * 2. 没有换算率 → 百分比口径（绝不无单位地摆信用点）；超过上限是读数（`exceeded`），不是错误；
  * 3. 每个来源各自失败只记一句人话，缺失不倒 0；缺控制面密钥时一个端点都不请求
