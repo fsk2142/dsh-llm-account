@@ -6,171 +6,103 @@
 
 ---
 
-## OpenDesign 接入施工单（2026-10-18）
+## 厂商事实（实现依据）
 
-目标：在 `dsh-llm-account` 里新增第三家厂商 `opendesign`（Open Design / open-design.ai 的 AMR 模型网关），
-与 commandcode / opencode 同构：多账号管理、网页登录（设备授权）、导入本机登录、手工密钥、额度面板、模型目录。
+> **来源**：2026-10-18 OpenDesign 接入时的实测调研，之后各家陆续补充。
+> 施工单的分步指令（新文件清单、注册点 diff、测试清单、验收步骤）已于 2026-12-01 删除 ——
+> 那些工作在当年就完成了，留着只会让人误以为还要照着做。**本节只保留仍然成立的厂商事实。**
 
-## 0. 厂商事实（实现依据，已完成调研）
+推理（runtime key，`Authorization: Bearer <key>`）：
 
-- 推理（runtime key，`Authorization: Bearer <key>`）：
-  - `GET  https://amr-link.open-design.ai/v1/models`（OpenAI 形状：`{object:"list",data:[{id,...}]}`）
-  - `POST https://amr-link.open-design.ai/v1/chat/completions`（OpenAI Chat Completions + SSE；工具调用同 OpenAI 形状）
-  - 401 = 登录过期；**402 = 上游拒绝（不是密钥过期）**，不要归因成密钥失效。
-- 额度/账单（control key，同一 Bearer 头）：
-  - `GET https://amr-api.open-design.ai/api/v1/wallet/balance` → `{ balanceUsd }`（也可能包一层 `data`）
-  - `GET https://amr-api.open-design.ai/api/v1/billing/summary` → `{ membershipTier, subscriptionStatus, subscriptionCurrentPeriodEnd, subscriptionCancelAtPeriodEnd, creditsPerUsd }`
-- 周期额度（Coding Plan，可选）：本机 `vela` CLI
-  - `vela billing preflight --workspace-id <id> --format json` → `{ workspaceId, codingPlan:{eligible?:boolean, windows:[{ usedCredits, limitCredits, remainingCredits, durationSeconds, resetsAt }] } }`
-  - 只在该账号配置了 workspaceId 且本机能解析到 vela 时查询；失败只记 `failures`，不拖垮整体，绝不倒成 0。
-- 本机登录产物：`~/.amr/config.json` → `profiles.<slot>`（默认 `prod`）=
-  `{ controlKey, runtimeKey, apiUrl, linkUrl, user:{id,email,name,plan} }`。只读导入，绝不改写该文件。
-- 网页登录 = 设备授权（浏览器批准），由官方 `vela login` 完成：
-  - stdout 先出现 `Open this URL to continue:` 下一行是网址（形如 `https://<host>/cli/activate?deviceId=...`），随后 `Code: XXXX`；
-  - 浏览器批准后 vela 退出 0 并写入 `~/.amr/config.json`（还会打印 `Login successful for <email>.`）。
-- vela 解析顺序（用于登录）：环境变量 `VELA_BIN` → 桌面端内置
-  `%LOCALAPPDATA%\Programs\Open Design\resources\open-design\bin\vela.exe` → PATH 上的 `vela.exe` / `vela`。
-  都找不到 → 登录失败 reason `vela-missing`（文案提示：装 Open Design 桌面端，或 `npm i -g @powerformer/vela-cli`）。
-- 参考实现（只读参考，不要整段抄）：社区插件 `ezdemo/opencode-opendesign-auth`（只做导入）、`AstroQore/opendesign2api`（读 `profiles.prod.runtimeKey`/`linkUrl`）。
+- `GET  https://amr-link.open-design.ai/v1/models`（OpenAI 形状：`{object:"list",data:[{id,...}]}`）
+- `POST https://amr-link.open-design.ai/v1/chat/completions`（OpenAI Chat Completions + SSE；工具调用同 OpenAI 形状）
+- 401 = 登录过期；**402 = 上游拒绝（不是密钥过期）**，不要归因成密钥失效。
 
-## 1. 命名与全局决定（先定死，后面全部引用）
+额度/账单（control key，同一 Bearer 头）：
 
-| 项 | 取值 |
-|---|---|
-| provider route id（`VendorId`） | `"opendesign"` |
-| 设置命名空间 | `"llm-opendesign"` |
-| settings 行候选 | `["opendesign", "llm-opendesign"]`（行 id 在前） |
-| 默认 runtime 凭据引用 | `OPENDESIGN_API_KEY` |
-| 默认 control 凭据引用 | `OPENDESIGN_CONTROL_KEY`（账号自带 `controlKeyEnv` 时以账号为准） |
-| host 入口 | `src/vendors/opendesign/index.ts` → `lib/opendesign.js` |
-| 客户端 tab order | `30`（commandcode 12 / opencode 20 之后） |
-| 中文名 | `Open Design` |
+- `GET https://amr-api.open-design.ai/api/v1/wallet/balance` → `{ balanceUsd }`（也可能包一层 `data`）
+- `GET https://amr-api.open-design.ai/api/v1/billing/summary` → `{ membershipTier, subscriptionStatus, subscriptionCurrentPeriodEnd, subscriptionCancelAtPeriodEnd, creditsPerUsd }`
+
+周期额度（Coding Plan，可选）：本机 `vela` CLI
+
+- `vela billing preflight --workspace-id <id> --format json` →
+  `{ workspaceId, codingPlan:{eligible?:boolean, windows:[{ usedCredits, limitCredits, remainingCredits, durationSeconds, resetsAt }]} }`
+- 只在该账号配置了 `workspaceId` 且本机能解析到 vela 时查询；失败只记 `failures`，不拖垮整体，绝不倒成 0。
+
+本机登录产物：`~/.amr/config.json` → `profiles.<slot>`（默认 `prod`）=
+`{ controlKey, runtimeKey, apiUrl, linkUrl, user:{id,email,name,plan} }`。只读导入，**绝不改写该文件**。
+
+网页登录 = 设备授权（浏览器批准），由官方 `vela login` 完成：
+
+- stdout 先出现 `Open this URL to continue:` 下一行是网址（形如 `https://<host>/cli/activate?deviceId=...`），随后 `Code: XXXX`；
+- 浏览器批准后 vela 退出 0 并写入 `~/.amr/config.json`（还会打印 `Login successful for <email>.`）。
+
+vela 解析顺序（用于登录）：环境变量 `VELA_BIN` → 桌面端内置
+`%LOCALAPPDATA%\Programs\Open Design\resources\open-design\bin\vela.exe` → PATH 上的 `vela.exe` / `vela`。
+都找不到 → 登录失败 reason `vela-missing`（文案提示：装 Open Design 桌面端，或 `npm i -g @powerformer/vela-cli`）。
+
+参考实现（只读参考，不要整段抄）：社区插件 `ezdemo/opencode-opendesign-auth`（只做导入）、
+`AstroQore/opendesign2api`（读 `profiles.prod.runtimeKey`/`linkUrl`）。
+
+---
+
+## 命名与全局决定
+
+| 项 | 取值 | 现在在哪 |
+| --- | --- | --- |
+| provider route id（`VendorId`） | `"opendesign"` | `src/core/adapter.ts` 的 `VendorId` |
+| 设置命名空间 | `"llm-opendesign"` | `src/vendors/opendesign/index.ts` |
+| settings 行候选 | `["opendesign", "llm-opendesign"]`（行 id 在前） | 同上 `SETTINGS_ROWS` |
+| 默认 runtime 凭据引用 | `OPENDESIGN_API_KEY` | `opendesign/accounts.ts` 的 `OPENDESIGN_DEFAULT_REF` |
+| 默认 control 凭据引用 | `OPENDESIGN_CONTROL_KEY`（账号自带 `controlKeyEnv` 时以账号为准） | 同上 `OPENDESIGN_DEFAULT_CONTROL_REF` |
+| host 入口 | `src/vendors/opendesign/index.ts` → `lib/opendesign.js` | `tsdown.config.ts` 的 entry |
+| 客户端 tab order | `30`（commandcode 12 / opencode 20 之后） | `src/client/shell.ts` 的 `VENDORS` |
+| 中文名 | `Open Design` | `src/client/copy.ts` 的 `vendor.opendesign` |
 
 推理基地址默认 `https://amr-link.open-design.ai/v1`；额度基地址默认 `https://amr-api.open-design.ai/api/v1`。
+两者都在 `opendesign/index.ts` 的 `Config` 里可覆盖（`baseURL` / `walletBase`），改成别的值之前先确认上游仍兼容 OpenAI 形状。
 
-## 2. 新文件（`src/vendors/opendesign/`，按依赖顺序）
+---
 
-1. `failures.ts` — 错误→`FailureKind` 分类。模板 `src/vendors/opencode/failures.ts`（较简单的那份）。
-2. `protocol.ts` — 端点常量 + 请求体构造 + SSE 解码。模板 `src/vendors/commandcode/protocol.ts` 的 **OpenAI 半边**
-   （`buildRequestBody("openai", …)` / `openAiMessages()` / `decodeStream` / `openAiChunks` / `StreamAssembler` / `decodeLine` 的 `[DONE]` 分支），
-   去掉 Anthropic Messages 部分。若不想搬 800 行，可以 `import` commandcode/protocol 的导出件（先确认它导出了哪些），
-   但**必须**保证本目录有独立入口且对外签名与厂商模板一致；两种方案二选一，在报告里说明。
-3. `catalog.ts` — `GET /models` → `CatalogModel[]`；可见性过滤（`visibleModels`/`modelVisibility`/`removedModels`）。模板 `commandcode/catalog.ts`。
-4. `accounts.ts` — 账号端口。模板 `opencode/accounts.ts`。
-   - 文档字段：`accounts: [{ id, name, apiKeyEnv, controlKeyEnv?, workspaceId? }] | null`、`apiKeyEnv`、`accountOrder`、
-     `autoSwitch`、`modelAccountRules`、`credentialCleanupRefs`、`accountIntents`（hidden）。
-   - `select` = 写顶层 `apiKeyEnv`；`move` = 队首回写；`setOrder`/`setAutoSwitch` 同模板；`MAX_ACCOUNTS = 20`。
-   - 每操作「写意图 → 提交 → settle」，冲突重读重放；密钥永远只进凭据库，绝不进设置文档。
-5. `quota.ts` — 额度端口（control key；USD 口径）。模板 `commandcode/quota.ts`（USD windows 那份）：
-   - `plan`：`{ id: membershipTier, name: membershipTier, status: subscriptionStatus, periodEnd: subscriptionCurrentPeriodEnd }`；
-   - `windows`：有 preflight 时，按 `durationSeconds` 映射 `5h → fiveHour`、`7d → weekly`（未知时长原样 key），
-     `creditsPerUsd > 0` 时折美元 `{ key, used, cap, unit:"usd", resetAt }`；**没有 creditsPerUsd 时改用 percent 口径**
-     （`{ key, percent: used/limit*100, resetAt }`），绝不无单位地摆信用点；
-   - 余额 `balanceUsd`：若现有客户端契约没有展示位（先看 `usage-contract.ts`/`client/quota.ts`/账号卡），**v1 不硬塞**，在报告里说明留待后续；
-   - 任何端点失败 → `failures.push(人话原因)`，缺失不倒 0；402 单独归因「上游拒绝」。
-6. `login.ts` — `LoginPort`（`begin/status/cancel`，签名见 §3.7）。流程：
-   - `begin()`：解析 vela（§0 顺序）→ `spawn(vela,["login"])` → 有界超时（如 30s）内解析出激活网址 + 验证码 →
-     返回 `{ state:"waiting", authUrl, userCode, expiresAt }`；解析超时 → `failed/reason:"timeout"`；
-     找不到 vela → 若 `~/.amr/config.json` 已有可用 profile → 直接导入并 `success`；否则 `failed/reason:"vela-missing"`。
-   - 后台：等子进程退出/等配置文件出现（两个条件任一，越早越好）；成功后把 `runtimeKey/controlKey/email` 交给注入的
-     `storeKey({ ref, key, controlKey, workspaceId, label })`（装配层负责「同 ref 换密钥 / 否则 add」）。
-   - `status()` 纯读内存；`cancel()` kill 子进程 + 清定时器；`waiting` 中取消 → `failed/reason:"cancelled"`；终态后 `begin` 开新尝试；
-     `ctx.effect` 卸载时 `cancel()`。
-   - 依赖全部注入（`spawn`/`readFile`/`sleep`/`now`/`resolveVela`/`storeKey`），不 import 宿主 ctx，便于离线单测。
-7. `adapter.ts` — `LlmAdapter` + `CatalogModelsPort`。模板 `commandcode/adapter.ts`（`CommandCodeAdapterDeps` 形状）：
-   `providerInfo`（name `Open Design`）、`providerRetryPolicy`（显式列 `LLM_REQUEST_TIMEOUT`/`LLM_STREAM_IDLE_TIMEOUT`）、
-   `listModels`、`stream`（`runStream(source, budget, {signal})` + 轮换 + `beforeRequest`）。
-8. `index.ts` — 一行装配，逐句照抄 `opencode/index.ts` 的顺序：settings → credentials → intents → accounts →
-   rotation access → capabilities → quota → switching → adapter → login（+ effect 卸载）→ `ctx.llm.registerAdapter(["opendesign"], adapter)` →
-   `session/event` → `credentials/reference-updated` → `applyUsageRemote(ctx, deps)` → `disableSettingsAutoForm(ctx, "llm-opendesign")`。
-   - `login` 依赖的 `storeKey` 走 `accountRef("opendesign", label)` 派生 ref + `credentials.set`，再 `accounts.add/rename` 落地。
-   - capabilities 抄 commandcode，改 `browserLogin: true`，`quotaShape` 与实际产出对齐。
+## 新增一家厂商时要改的地方
 
-## 3. 注册点（既有文件）
+> 这不是待办清单，是**结构说明** —— 下次真加第四家时照着走一遍即可。
+> 本节原来的「按依赖顺序新建 8 个文件」与「注册点逐行 diff」两种写法都太啰嗦，已合并。
 
-1. `src/core/adapter.ts` `VendorId`：`"commandcode" | "dsh-opencode-go" | "opendesign"`。
-2. `src/client/usage-contract.ts` `VENDOR_IDS`：追加 `"opendesign"`（wire 白名单，漏了就 boundary violation）。
-3. `src/client/shell.ts` `VENDORS` 末尾追加条目：
-   ```ts
-   {
-     ns: "llm-opendesign",
-     rowIds: ["opendesign", "llm-opendesign"],
-     providerId: "opendesign",
-     order: 30,
-     labelKey: "vendor.opendesign",
-     models: { visible: "visibleModels", visibility: "modelVisibility", removed: "removedModels" },
-     cards: [
-       { group: "integrations", fields: [
-         { key: "showSidebarQuota", kind: "boolean", labelKey: "field.showSidebarQuota", hintKey: "field.showSidebarQuota.hint", fallback: false },
-         { key: "quotaRefreshMinutes", kind: "number", labelKey: "field.quotaRefreshMinutes", hintKey: "field.quotaRefreshMinutes.hint", fallback: 1 },
-         { key: "workspaceId", kind: "text", labelKey: "field.workspaceId", hintKey: "field.workspaceId.hint", fallback: "" }, // 新键，需补 copy
-       ] },
-       { group: "advanced", fields: [
-         { key: "baseURL", kind: "text", labelKey: "field.baseURL", hintKey: "field.baseURL.hint" },
-         { key: "walletBaseURL", kind: "text", labelKey: "field.walletBaseURL", hintKey: "field.walletBaseURL.hint" }, // 新键
-         { key: "requestTimeoutMs", kind: "number", labelKey: "field.requestTimeoutMs", hintKey: "field.requestTimeoutMs.hint" },
-         { key: "streamIdleTimeoutMs", kind: "number", labelKey: "field.streamIdleTimeoutMs", hintKey: "field.streamIdleTimeoutMs.hint" },
-       ] },
-     ],
-   }
-   ```
-   （卡片 `key` 必须是 Config 里真实存在且 volatile 的字段；没有读方的开关不要声明。）
-4. `src/client/copy.ts`：`CopyKey` + `COPY.zh` + `COPY.en` 各补 `vendor.opendesign`；所有新引用的 `field.*.hint`、
-   `account.reason.*`（`vela-missing`、`no-signin`、`config-invalid`、`timeout`、`cancelled`、`network`）都要 zh+en。
-5. `tsdown.config.ts` 的 `entry`：追加 `opendesign: "src/vendors/opendesign/index.ts"`。
-6. `package.json` `exports`：追加 `"./opendesign": { types: "./lib/opendesign.d.ts", default: "./lib/opendesign.js" }`。
-7. 仓库自带 `cordis.patch.yml`：insert 行 `- id: opendesign` / `name: "dsh-llm-account/opendesign"`（**子路径**，
-   不能让 boot-graph 扫描出第二个 client source；不要写 `./lib/opendesign.js`）。
+**新建目录** `src/vendors/<vendor>/`，八个文件，顺序不能乱（后面的依赖前面的）：
+`failures.ts`（错误→`FailureKind`）→ `protocol.ts`（端点常量 + 请求体 + SSE 解码）→
+`catalog.ts`（目录 + 可见性过滤）→ `accounts.ts`（账号端口，写意图→提交→settle）→
+`quota.ts`（额度端口，缺失不倒 0）→ `login.ts`（登录端口，依赖全注入便于离线单测）→
+`adapter.ts`（`LlmAdapter` + 目录能力）→ `index.ts`（一行装配，顺序照抄相邻那家）。
 
-无需改动：`src/index.ts`、`src/vendors/usage-remote.ts`、`src/vendors/assembly.ts`、`src/client/seams.ts`、
-`accounts-panel.ts`（新厂商自动拿到 `add-opendesign`/`login-opendesign` 标记）、`dashboard.ts`、`models-card.ts`。
+**注册点**（漏一处就静默失效，逐条核对）：
 
-## 4. 测试
+1. `src/core/adapter.ts` 的 `VendorId`；
+2. `src/client/usage-contract.ts` 的 `VENDOR_IDS`（wire 白名单，漏了就 boundary violation）；
+3. `src/client/shell.ts` 的 `VENDORS`（卡片字段必须是 Config 里真实存在且 volatile 的）；
+4. `src/client/copy.ts` 的 `CopyKey` + `COPY.zh` + `COPY.en`（新文案三处都要）；
+5. `tsdown.config.ts` 的 `entry`；
+6. `package.json` 的 `exports`；
+7. 本仓库的 `cordis.patch.yml`（insert 行用**子路径** `dsh-llm-account/<vendor>`，
+   不能让 boot-graph 扫描出第二个 client source）。
 
-- 跑法：先构建，再全量测试（见 §6）。新增：
-  - `tests/vendors/opendesign.test.ts`（装配冒烟，模板 `tests/vendors/assembly.test.ts`）
-  - `tests/vendors/opendesign-login.test.ts`（模板 `tests/vendors/opencode-login.test.ts`：假 spawn/假时钟/假文件）
-  - `tests/vendors/opendesign-quota.test.ts`（模板 `tests/vendors/commandcode-quota.test.ts`：假 fetch；形状不认识 → failures、不倒 0、402 归因）
-- 既有断言同步（否则必挂）：
-  - `tests/client/registry.test.ts` 的两个 ns 列表 → 三家
-  - `tests/client/boot-graph.test.ts` 的行 id 列表 → 追加 `opendesign`；「唯一可见行 = opencode-go」必须保持
-  - `tests/client/build.test.ts` 的逐文件 import 白名单 → 追加 `lib/opendesign.js` 的
-    `["@deepseek-ai/dsh-llm","@deepseek-ai/schemastery"]`
-  - `tests/client/usage-contract.test.ts` → `parseVendorId("opendesign")` 通过
-  - `tests/vendors/assembly.test.ts` → 第三条路由 `["opendesign"]`
-  - 若 `tests/property/fuzz.test.ts` 覆盖了两家 decode/quota，把新实现也加进去
+**测试**：装配冒烟 + 登录状态机（假 spawn/假时钟）+ 额度（假 fetch，形状不认识 → failures）。
+既有断言同步：`registry`（ns 列表）、`boot-graph`（行 id 列表，且「唯一可见行 = opencode-go」必须保持）、
+`build.test.ts` 的 `HOST_BUNDLES`（逐文件裸导入精确集合）、`usage-contract`（新 id 通过 `parseVendorId`）、
+`assembly`（新增路由）、`fuzz`（新纯函数加进属性测试）。
 
-## 5. 纪律
+---
 
-- 不改别家厂商行为、不动 `usage-remote.ts`/`assembly.ts`/`seams.ts`；不 `git commit`、不 `git add`（工作树里有用户未提交的改动，绝不动）。
+## 纪律（改这个仓库时一直适用）
+
+- 额度三态：缺失 / 真的是 0 / 不限，**绝不造 0**；有单位必须带；`failures` 用人话。
 - 界面文案一律中文进 `copy.ts`（en 同键）；原始诊断文本留在 `data-*` 属性，界面显示人话。
-- 额度三态：缺失 / 真的是 0 / 不限，绝不造 0；有单位必须带；`failures` 用人话。
 - 卡片 = 纯 props → 元素树（无 Hook、无内部状态）。
 - 所有新代码风格跟随相邻文件（注释中文、命名同款）。
+- 构建与测试用 `pnpm build` / `pnpm typecheck` / `pnpm test`（**不要**直接调 `node_modules/.bin/*`：
+  仓库不再常备 `node_modules`，删掉后这些路径不存在）。
 
-## 6. 命令（PowerShell，先补 PATH）
-
-```powershell
-$env:Path = "%USERPROFILE%\AppData\Local\Programs\DeepSeek Harness\resources\runtime\primary-runtime\dependencies\node\bin;" + $env:Path
-cd <WORKTREE>
-.\node_modules\.bin\tsc.CMD --noEmit          # 0 错
-.\node_modules\.bin\vitest.CMD run            # 全绿
-.\node_modules\.bin\tsdown.CMD                # 重建 lib/（含 lib/opendesign.js、lib/client.js）
-```
-
-## 7. 验收
-
-1. `tsc` 0 错；`vitest` 全绿（含 §4 改动）；`tsdown` 产出 `lib/opendesign.js`、`lib/opendesign.d.ts`、更新后的 `lib/client.js`。
-2. 设置页出现第三个厂商分组「Open Design」；账户面板出现「使用 API Key / 网页登录」两个入口；
-   `status/accounts/quota` 远程调用不再被 `parseVendorId` 拒绝。
-3. 网页登录：点击后显示激活网址 + 验证码；授权完成后凭据写入 `DSH_LLM_ACCOUNT_OPENDESIGN_*` 槽位，账号出现在列表。
-4. 无 vela 且无本机登录 → 明确的人话失败原因（`vela-missing`），不是静默/英文报错。
-5. 拔出 opendesign 行后另两家不受影响。
-
-> **施工过程记录已移出**：2026-10-18 那几轮接入过程中的「第 N 轮」修订记录
-> 属于时间线内容，见 [history.md](history.md#opendesign-接入施工过程2026-10-18)。
-> 本文件只保留**当前有效**的厂商事实与口径。
-
+---
 
 ## 模型额度展示（2026-10-21）
 
@@ -207,6 +139,8 @@ $100（比总额还高）、Claude Sonnet 5.5 只有 $10 —— 官方按模型�
 （实测稳定给 `"go"`，且这份数据本来每次都在读）。注意 `eligible: false` 时不信 tier。
 另外 `workspace-snapshot` 的 `billingState: "free"` 只描述钱包计费范围，
 **不代表没有订阅** —— 用户实际是 Go 月付、钱包另有 $1 余额，两者并存。
+
+---
 
 ## 窗口上限的口径（2026-10-22 定案）
 
@@ -258,6 +192,9 @@ $100（比总额还高）、Claude Sonnet 5.5 只有 $10 —— 官方按模型�
 **厂商 → 表的映射**改用显式枚举（`quotaTableOf` / `planModelsOf`），
 不再用 `vendor.includes(...)` 的子串匹配 —— `opendesign` 与 `opencode` 共享
 `openc` 前缀，靠顺序侥幸正确太脆，认错表会静默显示另一家的额度。
+
+---
+
 ## 登录成功的判据（2026-10-22 定案）
 
 `~/.amr/config.json` 是 vela 的**固定槽位**文件：不管登录哪个账号，都写

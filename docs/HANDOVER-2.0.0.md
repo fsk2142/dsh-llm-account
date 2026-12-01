@@ -336,13 +336,13 @@ target=<本仓库绝对路径>
 
 ## 11. 审查报告与本次修复的对应文件
 
-| 文件 | 内容 |
-| --- | --- |
-| `docs/REVIEW-1.9.10-2026-11-04.md` | H01–H08 八组复审缺陷与修法 |
-| `docs/REVIEW-U07-1.9.11-2026-11-04.md` | 工具图片 / file 块的完整语义 |
-| `docs/REVIEW-HISTORY-IMAGE-1.9.12-2026-11-04.md` | assistant 历史图片与压缩 |
-| `docs/FIX-1.9.8-2026-11-04.md` | pre-step waterfall 事故分析 |
-| `docs/FIX-1.9.9-2026-11-04.md` | 会话隔离与上下文溢出 |
+> **2026-12-01：这一节的 5 份一次性文档已删除。**
+>
+> 它们记录的是 1.9.8–1.9.12 那一轮（2026-11-04 一天内写完）的修复与复审过程，
+> 对应版本已被 2.5.6 取代十余轮。其中的**结论**都已固化进代码与常驻回归测试
+> （`tests/` 里对应 `settings-card-visibility`、`search-removed`、`image-projection`
+> 等用例），**通用教训**在下面第 5 节「我踩过的坑」与 `docs/history.md` 里保留。
+> 需要追溯当时的原文时用 git：`git log --diff-filter=D -- docs/`。
 
 外部审查原件在
 `<用户目录>\Documents\Codex\2026-11-01\c-work-dsh-plug-in-dsh\outputs\2026-11-04_DSH账户插件模型使用专项审查_1.9.0\`

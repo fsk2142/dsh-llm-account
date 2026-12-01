@@ -126,10 +126,18 @@ function unmetRequirements(fields, runtimeVersion) {
 宿主升到新版本（如 `0.2.2`）时，按这个顺序查：
 
 1. **`engines.dsh` 是否需要动**：若新版本仍 `>=0.2.0-rc.2`，**不用改**；
-2. **运行时依赖是否都在**：读新版本的 `app.asar`，确认插件 import 的包都存在；
-3. **关键 API 是否变**：`LlmAdapter` / `registerAdapter` / `TypertRemoteService` /
-   `registerSearchProvider` 等；
-4. **数据形状是否变**：例如 `web_search` 的返回 schema；
+2. **运行时依赖是否都在**：读新版本的 `app.asar`，确认插件 import 的包都存在。
+   本插件实际只 import 这 5 个（2026-12-01 核对，从 `lib/` 反查）：
+   `@deepseek-ai/dsh-llm`、`@deepseek-ai/dsh-credentials`、
+   `@deepseek-ai/dsh-launch-environment`、`@deepseek-ai/dsh-typert-protocol`、
+   `@deepseek-ai/schemastery`；
+3. **关键 API 是否变**：`LlmAdapter` / `registerAdapter` / `TypertRemoteService`。
+   （另两个曾经用过的接缝 **已不再使用**：搜索接缝随 2.3.0 一起剥离，
+   2026-11-14 起本插件不注册任何 web/search provider；宿主 `loader/volatile-update`
+   事件名仍是硬依赖，它是字符串而非 import，改名前查 `src/**/index.ts` 的订阅点。）
+4. **数据形状是否变**：上限与额度的读取字段（见 `docs/vendors.md` 的「厂商事实」），
+   以及 `LlmAdapter.stream()` 的 chunk 联合类型 —— 后者改形状会直接编译失败，跑
+   `pnpm typecheck` 就能发现；
 5. **跑一遍测试**：`pnpm test` 全绿才算兼容。
 
 **不需要**做的事：不要因为版本号变了就累加 `engines.dsh`，那没有实际作用。

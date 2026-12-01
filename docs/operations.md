@@ -41,29 +41,39 @@
 
 ### 修法
 
-> **现状（2026-10-22）**：网页搜索功能后来被整体移除，`src/web-search/` 目录与
-> `@deepseek-ai/dsh-web` 依赖都已不存在。下面这段是当时的修法记录，保留是因为它
-> 解释了「静态 import 一个可选依赖会让宿主起不来」这个**通用**教训 ——
-> 换任何一个可选 peer 依赖，同一个坑仍然成立。
+> **现状（2026-10-22 移除，2026-12-01 复核）**：网页搜索功能后来被整体移除，
+> `src/web-search/` 目录与 `@deepseek-ai/dsh-web` 依赖都已不存在，**当时补的两条回归测试
+> 也随功能一起删了**（`tests/` 里已没有任何 `dsh-web` 相关断言，`HOST_BUNDLES` 现在只列
+> 4 个宿主入口）。上面「验收」与补记里说的「那条扫描仍然有效」**已不成立** ——
+> 保留本节是因为它解释了「静态 import 一个可选依赖会让宿主起不来」这个**通用**教训。
 
-- 新增一个本地 `web-error.ts`（**当时的路径已随功能移除**，见上面的现状说明）：
-  本地镜像 `WebError`（`name: "WebError"`、`code` 逐字对齐，支持 `cause`）。
-  四个调用点（`anthropic` / `custom` / `provider` / `util`）改用它；
+- 新增一个本地 `web-error.ts`（**当时的路径已随功能移除**）：本地镜像 `WebError`
+  （`name: "WebError"`、`code` 逐字对齐，支持 `cause`）。四个调用点
+  （`anthropic` / `custom` / `provider` / `util`）改用它；
   `import type { WebSearchResult … }` 保持不变（类型导入编译期擦除，零运行时依赖）。
 - `package.json`：`peerDependenciesMeta["@deepseek-ai/dsh-web"].optional = true`。
-- 回归测试两条：
-  1. `build.test.ts` 的 `HOST_BUNDLES` 明确断言 `lib/web-search.js` **不含** dsh-web；
-  2. 新增「任何产物都不得 `from "@deepseek-ai/dsh-web"`」的全 `lib/*.js` 扫描。
 
-### 验收
+### 验收（当时）
 
 `tsc` 0 错；67 文件 / 879 例全绿；`tsdown` 重建后产物裸依赖只剩
 `dsh-credentials` / `dsh-llm` / `schemastery`（宿主自带）；客户端启动模拟仍 BOOT OK。
 
 > **2026-10-20 补记**：`lib/` 已改为**提交进版本库**（此前被 `.gitignore` 忽略，导致
 > GitHub 安装后 `package.json` 的 `exports` 指向不存在的文件、「校验未通过」）。原因写在
-> `.gitignore` 里。上面第 2 条那条「产物不含 dsh-web」的扫描因此仍然有效且更重要 ——
-> 产物一旦进版本库，构建错误会被直接分发出去。
+> `.gitignore` 里。
+
+### 现在这条纪律靠什么兜住
+
+当时那两条针对性扫描没了，但同类问题现在由 `tests/client/build.test.ts` 的
+**通用**断言覆盖，改代码时不用另写专项检查：
+
+- `HOST_BUNDLES` 逐文件断言每个宿主入口的裸 `@deepseek-ai` 导入**精确集合**
+  （`lib/index.js` 期望是空数组 —— 根入口一旦悄悄内联宿主包就会红）；
+- 「客户端产物只引用宿主提供的模块（白名单之外的裸导入一律不许出现）」；
+- 「宿主提供的 `dsh-typert-protocol` 保持外部导入，没有被内联进任何产物」。
+
+**所以加新的可选 peer 依赖时**，正确做法是：值导入一律走本地镜像或动态 `import()`，
+并在 `HOST_BUNDLES` 里把新增的裸导入**显式列进期望集合** —— 留空会被这条断言抓住。
 
 ---
 
