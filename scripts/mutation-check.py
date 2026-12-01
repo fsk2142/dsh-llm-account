@@ -4,17 +4,22 @@
 - 每个变异**独立**从磁盘原文出发；
 - 还原写回**内存里那份原文**，绝不读被自己截断的文件（`open(path,"w")` 会先把文件清空）；
 - 跑完断言磁盘内容 == 原文，否则立刻报错并打印路径。
+
+锚点维护（2026-12-01）：
+- 每个锚点必须**恰好命中 1 次**才执行，否则打印 `SKIP` 并计入 survivors —— 静默跳过等于
+  假装测过。历史上 10 条里有 7 条的锚点因重构失效却没人发现，这个检查就是为了不让它复发；
+- 改完 UI 代码记得顺手核对这里：锚点失效不会报错，只会让这批变异全部变成空转。
 """
 import subprocess
 import sys
 
 MUTATIONS = [
-    ("侧边栏卡片关闭时不门控渲染", "src/client/seams.ts",
-     '    if (vendor === undefined) return null as unknown as ReactElement;\n    return SidebarCard({ t, status, onOpen: () => options.onOpen() });',
-     '    return SidebarCard({ t, status: status ?? { vendor: "x", accounts: [], failures: [] } as never, onOpen: () => options.onOpen() });'),
-    ("关闭开关后不停轮询（去掉提前 return）", "src/client/seams.ts",
-     "      if (vendor === undefined) {\n        setStatus(undefined);\n        return;\n      }",
-     "      if (vendor === undefined) {\n        setStatus(undefined);\n      }"),
+    ("侧边栏卡片在无厂商时仍渲染（门控失效）", "src/client/seams.ts",
+     "    if (vendors.length === 0) return null as unknown as ReactElement;",
+     "    if (vendors.length === 0 && false) return null as unknown as ReactElement;"),
+    ("关掉开关后不停轮询（去掉卸载分支）", "src/client/seams.ts",
+     "        stopPolling();\n        unregister?.();",
+     "        unregister?.();"),
     ("开关存储不再通知订阅者（卡片不跟随）", "src/client/seams.ts",
      "  if (vendor === sidebarVendorValue) return;\n  sidebarVendorValue = vendor;\n  for (const listener of [...sidebarVendorListeners]) listener(vendor);",
      "  if (vendor === sidebarVendorValue) return;\n  sidebarVendorValue = vendor;"),
@@ -22,20 +27,20 @@ MUTATIONS = [
      "        alive = false;\n        off();\n        offUsage();",
      "        alive = false;\n        off();\n        offUsage();\n        ensureUsageRemote(ctx).dispose();"),
     ("保存失败不记错误（静默失败）", "src/client/seams.ts",
-     "          setState((current) => noteSaveResult(current, ns, error));\n          void describeVendorSnapshots(ctx, entries).then((snapshots) => adopt(snapshots));\n        });\n      },\n",
-     "          if (error !== undefined) return;\n        });\n      },\n"),
-    ("保存不重读基线（乐观修订号）", "src/client/seams.ts",
-     "          setState((current) => noteSaveResult(current, ns, error));\n          void describeVendorSnapshots(ctx, entries).then((snapshots) => adopt(snapshots));\n        });\n      },\n",
-     "          setState((current) => noteSaveResult(current, ns, error));\n        });\n      },\n"),
+     "          setState((current) => noteSaveResult(current, ns, error, fields.map((field) => field.key)));",
+     "          void error;"),
+    ("保存后不重读基线（乐观修订号）", "src/client/seams.ts",
+     "          adopt(await discoverVendors(ctx, entries));",
+     "          void 0;"),
     ("onSave 写命名空间而不是行名", "src/client/seams.ts",
-     "        void saveSettings(ctx, snapshot?.row ?? ns, fields, snapshot?.revision ?? 0).then((error) => {",
-     "        void saveSettings(ctx, ns, fields, snapshot?.revision ?? 0).then((error) => {"),
+     "          const error = await saveSettings(ctx, latest.row ?? ns, fields, latest.revision);",
+     "          const error = await saveSettings(ctx, ns, fields, latest.revision);"),
     ("账户操作不派发", "src/client/seams.ts",
-     "                  const pending = state.action === undefined ? undefined : dispatchAccountAction(usage, activeVendor, state.action);",
-     "                  const pending = state.action === undefined ? undefined : undefined;"),
-    ("添加表单不再自动打开 add 操作", "src/client/account-card.ts",
-     '    if (!adding) props.onOpenAction({ kind: "add" });\n    props.onActionField(field, value);',
-     "    props.onActionField(field, value);"),
+     "        const pending = dispatchAccountAction(usage, vendor, action);",
+     "        const pending = undefined as ReturnType<typeof dispatchAccountAction>;"),
+    ("添加按钮不再打开 add 操作", "src/client/account-card.ts",
+     'onClick: () => props.onOpenAction({ kind: "add" })',
+     "onClick: () => void 0"),
     ("设置镜像不再订阅 settings/document-updated", "src/client/seams.ts",
      '    remote.$on("settings/document-updated", () => {',
      '    if (false) remote.$on("settings/document-updated", () => {'),
