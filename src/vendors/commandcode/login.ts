@@ -280,14 +280,16 @@ async function validateApiKey(
   signal: AbortSignal | undefined,
 ): Promise<KeyVerdict> {
   try {
-    const response = await fetchImpl(`${apiBase}/alpha/whoami`, {
+    const timeout = AbortSignal.timeout(15_000);
+    const requestSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+    const response = await fetchImpl(`${apiBase.replace(/\/+$/, "")}/alpha/whoami`, {
       method: "GET",
       headers: {
         "Content-Type": "application/json",
         "accept-encoding": "identity",
         Authorization: `Bearer ${apiKey}`,
       },
-      ...(signal === undefined ? {} : { signal }),
+      signal: requestSignal,
     });
     // 只要判决，不要正文：把体重放掉，避免在 keep-alive 池里积着没人读的响应（旧插件同）。
     response.body?.cancel().catch(() => undefined);

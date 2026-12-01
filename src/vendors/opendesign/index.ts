@@ -21,6 +21,7 @@
  */
 import { readImageBytes } from "../../core/image-projection";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { readBoundedJson } from "../../core/bounded-body";
 import type { Context } from "@deepseek-ai/cordis";
@@ -985,17 +986,42 @@ async function identitiesFor(
  * @param base - 控制面基地址。
  * @returns 身份 id，或 `undefined`。
  */
+/** `GET /me` 身份缓存（按 base + key 哈希索引，避免在内存键里保留明文密钥，带 5 分钟 TTL 与上限）。 */
+const ACCOUNT_IDENTITY_CACHE_LIMIT = 32;
+const accountIdentityCache = new Map<string, { at: number; id: string }>();
+
+function rememberAccountIdentity(cacheKey: string, id: string): void {
+  accountIdentityCache.delete(cacheKey);
+  accountIdentityCache.set(cacheKey, { at: Date.now(), id });
+  while (accountIdentityCache.size > ACCOUNT_IDENTITY_CACHE_LIMIT) {
+    const oldest = accountIdentityCache.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    accountIdentityCache.delete(oldest);
+  }
+}
+
 async function accountIdentityViaApi(key: string | undefined, base: string, signal?: AbortSignal): Promise<string | undefined> {
   if (key === undefined || key === "") return undefined;
+  const normalizedBase = base.replace(/\/+$/, "");
+  const keyHash = createHash("sha256").update(key).digest("hex");
+  const cacheKey = `${normalizedBase}\n${keyHash}`;
+  const cached = accountIdentityCache.get(cacheKey);
+  if (cached !== undefined && Date.now() - cached.at < VELA_WHOAMI_TTL_MS) {
+    return cached.id;
+  }
   try {
-    const requestSignal = signal === undefined ? AbortSignal.timeout(VELA_PREFLIGHT_TIMEOUT_MS) : AbortSignal.any([signal, AbortSignal.timeout(VELA_PREFLIGHT_TIMEOUT_MS)]);
-    const response = await fetch(`${base.replace(/\/+$/, "")}/me`, {
-      headers: { Authorization: `Bearer ${key}` },
-      signal: requestSignal,
-    });
-    if (!response.ok) return undefined;
-    const payload: unknown = await readBoundedJson(response, 256 * 1024);
-    return isRecord(payload) ? normalizeKey(payload.id) : undefined;
+    return await sharedVela(`me\n${cacheKey}`, async (sharedSignal) => {
+      const requestSignal = AbortSignal.any([sharedSignal, AbortSignal.timeout(VELA_PREFLIGHT_TIMEOUT_MS)]);
+      const response = await fetch(`${normalizedBase}/me`, {
+        headers: { Authorization: `Bearer ${key}` },
+        signal: requestSignal,
+      });
+      if (!response.ok) return undefined;
+      const payload: unknown = await readBoundedJson(response, 256 * 1024);
+      const id = isRecord(payload) ? normalizeKey(payload.id) : undefined;
+      if (id !== undefined) rememberAccountIdentity(cacheKey, id);
+      return id;
+    }, signal);
   } catch {
     return undefined;
   }

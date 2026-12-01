@@ -83,11 +83,11 @@ function emittedBundles(): string[] {
 
 /**
  * Bare `@deepseek-ai/*` specifiers that survive as real import statements.
- * Anchored at line start so `@deepseek-ai` mentions inside comments are not
- * counted, but newlines inside the import list are still covered.
+ * Anchored at line/statement start so `@deepseek-ai` mentions inside comments are not
+ * counted, while minified single-line `import{...}from"..."` statements are still covered.
  */
 function bareDeepseekImports(source: string): string[] {
-  const matches = source.matchAll(/^[ \t]*import\s[^;]*?from\s*["'](@deepseek-ai\/[^"']+)["']/gm);
+  const matches = source.matchAll(/(?:^|[;\n])[ \t]*import\b[^;]*?from\s*["'](@deepseek-ai\/[^"']+)["']/gm);
   return [...matches].map((match) => match[1]!).sort();
 }
 
@@ -127,9 +127,11 @@ describe("client bundle build", () => {
     const source = readBundle(CLIENT_BUNDLE);
 
     expect(source.split(/\r?\n/, 1)[0]).toContain("window.__ModuleLoader__.load({");
-    // Id on its own line, exactly as the legacy plugins' client bundles declare it.
-    expect(source).toMatch(/^window\.__ModuleLoader__\.load\(\{\s*\n\s*id: "dsh-llm-account",\s*\n\s*factory: \(require\) => \{/);
-    expect(source.trimEnd().endsWith("return module.exports;\n\t}\n});")).toBe(true);
+    // Support both unminified and minified loader wrapper shapes.
+    expect(source).toMatch(
+      /^window\.__ModuleLoader__\.load\(\{\s*id:\s*["'`]dsh-llm-account["'`],\s*factory:\s*(?:\(require\)|[a-zA-Z_$][\w$]*)\s*=>\s*\{/,
+    );
+    expect(source.trimEnd()).toMatch(/\breturn\b[\s\S]{0,120}\.exports;?\s*\}\s*\}\);?\s*$/);
 
     const exports = loadClientBundle(source) as { apply?: unknown; inject?: unknown };
     expect(typeof exports.apply).toBe("function");
@@ -157,8 +159,8 @@ describe("client bundle build", () => {
     expect(source, "构建没有注入版本号（检查 tsdown.config.ts 的 define）").not.toContain(
       "__DSH_LLM_ACCOUNT_VERSION__",
     );
-    // 产物里应当能找到一个真实版本号字面量。
-    expect(source).toMatch(/"\d+\.\d+\.\d+"/);
+    // 产物里应当能找到一个真实版本号字面量（压缩后可能为反引号模板字面量）。
+    expect(source).toMatch(/["'`]\d+\.\d+\.\d+["'`]/);
   });
 
   it("客户端产物自包含：不相对引用任何分块", () => {
@@ -197,6 +199,12 @@ describe("client bundle build", () => {
     const outside = [...new Set(bare)].filter((specifier) => !CLIENT_HOST_MODULES.includes(specifier));
     expect(outside).toEqual([]);
   });
+
+  it("客户端 CSS 压缩保留 calc() 运算符两侧空白", () => {
+    const source = readBundle(CLIENT_BUNDLE);
+    expect(source).toContain("calc(100% + 6px)");
+    expect(source).not.toMatch(/calc\([^)]*(?:\S\+|\+\S)/);
+  });
 });
 
 describe("host-side bundles", () => {
@@ -216,7 +224,9 @@ describe("host-side bundles", () => {
     expect(statSync(startupPath).size, "pi-ai 协议 SDK 不应在启动时全部内联").toBeLessThan(500 * 1024);
 
     const startupSource = readBundle(startupPath);
-    const dynamicImports = [...startupSource.matchAll(/\bimport\s*\(\s*["']\.\/([^"']+\.js)["']\s*\)/g)].map((match) => match[1]);
+    const dynamicImports = [...startupSource.matchAll(/\bimport\s*\(\s*["'`]\.\/([^"'`]+\.js)["'`]\s*\)/g)].map(
+      (match) => match[1],
+    );
     for (const protocol of ["anthropic-messages", "openai-completions", "openai-responses"]) {
       const chunks = names.filter((name) => name.startsWith(`${protocol}-`) && name.endsWith(".js"));
       expect(chunks, `${protocol} 必须拆成按需加载的协议 chunk`).toHaveLength(1);

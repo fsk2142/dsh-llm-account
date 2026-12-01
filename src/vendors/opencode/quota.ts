@@ -116,13 +116,14 @@ export class OpencodeUsageError extends LlmError {
 async function opencodeAuthOf(
   raw: string,
   deps: OpencodeQuotaDeps,
+  signal?: AbortSignal,
 ): Promise<{ key: string; headers?: Record<string, string> }> {
   if (!raw.startsWith(OAUTH_PREFIX)) return { key: raw };
   const resolved = await resolveOAuthCredential(raw, {
     fetchImpl: deps.fetchImpl,
     ...(deps.authBase === undefined ? {} : { authBase: deps.authBase }),
     ...(deps.now === undefined ? {} : { now: deps.now }),
-  }, { signal: AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_USAGE_TIMEOUT_MS), throwOnTransient: true });
+  }, { signal: signal ?? AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_USAGE_TIMEOUT_MS), throwOnTransient: true });
   if (resolved === undefined) throw missingKeyError();
   return { key: resolved.key, headers: resolved.headers };
 }
@@ -375,7 +376,7 @@ export function createOpencodeQuota(deps: OpencodeQuotaDeps): QuotaPort {
         } else {
           const key = normalizeKey(await deps.resolveKey(ref));
           if (key === undefined) throw missingKeyError();
-          auth = await opencodeAuthOf(key, deps);
+          auth = await opencodeAuthOf(key, deps, authSignal);
         }
         if (auth === undefined) throw missingKeyError();
       } catch (error) {

@@ -1834,7 +1834,7 @@ function createConnectedPageBody(options: ConnectedPageOptions): () => ReactElem
         }
         start();
       };
-      start();
+      if (dom?.visibilityState !== "hidden") start();
       if (typeof dom?.addEventListener === "function") dom.addEventListener("visibilitychange", onVisibility);
       return () => {
         stop();
@@ -2910,12 +2910,11 @@ export function createSidebarCardView(options: {
       });
     };
 
-    // 订阅开关存储：设置页里保存（或外部改动设置文档）时，这里随之开关。
-    useEffect(() => subscribeSidebarVendors(setVendors), []);
-    // 轮播清单的勾选：用户改了勾选就重渲染（清单随之重建）。
+    // 订阅开关存储与勾选变更（合并为单订阅，避免同一变更触发两次独立监听）。
     useEffect(
       () =>
-        subscribeSidebarVendors(() => {
+        subscribeSidebarVendors((nextVendors) => {
+          setVendors(nextVendors);
           setSelection({ keys: sidebarAccountKeys(), configured: sidebarSelectionConfigured() });
         }),
       [],

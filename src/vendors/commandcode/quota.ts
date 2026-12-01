@@ -455,11 +455,13 @@ export function createCommandCodeQuota(deps: CommandCodeQuotaDeps): QuotaPort {
       }
       const headers = accountHeaders(key);
       const failed = new Set<QuotaEndpoint>();
-      const whoami = await getJson(WHOAMI_PATH, "whoami", headers, failed, signal);
-      const [usage, credits, subscriptions] = await Promise.all([
+      // usage 与 credits 不依赖 whoami，三路并行发出以减少一次网络往返；subscriptions 在 whoami 返回后立刻发出。
+      const whoamiPromise = getJson(WHOAMI_PATH, "whoami", headers, failed, signal);
+      const [whoami, usage, credits, subscriptions] = await Promise.all([
+        whoamiPromise,
         getJson(USAGE_SUMMARY_PATH, "usage", headers, failed, signal),
         getJson(BILLING_CREDITS_PATH, "credits", headers, failed, signal),
-        getJson(subscriptionsPath(orgIdOf(whoami)), "subscriptions", headers, failed, signal),
+        whoamiPromise.then((identity) => getJson(subscriptionsPath(orgIdOf(identity)), "subscriptions", headers, failed, signal)),
       ]);
       const snapshot = toQuotaSnapshot({
         ...(whoami === undefined ? {} : { whoami }),
