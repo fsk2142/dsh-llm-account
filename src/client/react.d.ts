@@ -1,18 +1,8 @@
 /**
- * 宿主提供、本仓库**没有本地安装**的 React 的最小类型声明（Task 4 的 Ruling 22）。
+ * 宿主运行时通过模块加载器 `require` 提供的 React 最小类型声明。
  *
- * 为什么不是 `@types/react`：`react` 是**宿主在运行时通过加载器的 `require` 提供**的
- * （见 `tsdown.config.ts` 的 `CLIENT_EXTERNALS`），本包不需要、也不应该自带一份 React。
- * 而 `pnpm-lock.yaml` 属于受保护文件、本会话批准提示关闭，无法新增依赖 —— 所以这里只为
- * **实际用到的那几个 API** 写声明。
- *
- * 代价与边界（必须诚实）：这些声明是手写的，可能与真实 React 的类型有出入。因此：
- * - 只声明标准且稳定的 API，**不做**任何非标准扩展；
- * - 客户端页面把状态逻辑放在 `page-state.ts`（不碰 React、可完整单测），React 只做渲染；
- * - 真机渲染能力由计划 1c 验证，本层无法在本机证明。
- *
- * 本文件是**全局脚本**（没有顶层 import/export），这样 `declare module "react"` 才是对
- * 一个不存在模块的声明，而不是模块增补。
+ * 本包不随 bundle 打包 React（见 `tsdown.config.ts` 的 `CLIENT_EXTERNALS`），因此只为实际用到的
+ * 稳定标准 API 编写窄化声明。本文件保持无顶层 import/export，使其作为全局模块声明生效。
  */
 declare module "react" {
   /** 元素类型：`createElement` 的返回形状（测试里按它遍历树）。 */

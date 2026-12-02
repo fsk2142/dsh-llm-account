@@ -50,35 +50,35 @@ export const USAGE_SERVICE_KEY = "llmAccountUsage";
 /** 线上命名空间：端点 = `<namespace>/<method>`，客户端侧服务名 = `remote.<namespace>`。 */
 export const USAGE_NAMESPACE = "llm-account";
 
-/** 三个方法名（两侧都要一致：描述符按名字派发到同名方法）。 */
+/** 远程命名空间公开的全部方法名（宿主与客户端描述符保持一一对应）。 */
 export const USAGE_METHODS = [
-  // 只读面（Task 3）
+  // 只读查询
   "status",
   "accounts",
   "switches",
-  // 磁盘上的已安装版本：判断页面里的客户端 bundle 是否已落后（2026-10-22）
+  // 磁盘上的已安装版本：判断页面里的客户端 bundle 是否已落后
   "installedVersion",
   // 设置页的模型勾选：未过滤的完整目录
   "models",
-  // 账号操作（Task 5：账户卡片的 `⋯` 菜单与「添加账户」）
+  // 账号管理操作
   "addAccount",
   "renameAccount",
   "restoreAccountName",
   "replaceKey",
   "removeAccount",
   "selectAccount",
-  // 排序与自动切换（Task 6：只有声明了相应能力的厂商才实现）
+  // 排序与自动切换（按厂商能力矩阵支持）
   "moveAccount",
   "setAutoSwitch",
   // 切换策略：页面「立即切换」
   "switchNow",
-  // 全局账户顺序（两家同一份）
+  // 全局账户顺序（跨厂商统一）
   "setAccountOrder",
-  // 全局切换策略（两家同一套）
+  // 全局切换策略（跨厂商统一）
   "setSwitchSettings",
   // 账户可用的模型（同一模型可属于多个账号）
   "setAccountModels",
-  // 网页登录（Task 5：Command Code 的登录入口）
+  // 网页登录流程
   "loginBegin",
   "loginStatus",
   "loginCancel",

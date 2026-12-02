@@ -155,6 +155,9 @@ it("两个 profile 行各调一次 apply：页面与各插槽条目都只注册�
   const sections = host.registered.filter((item) => item.slot === "settings.section");
   expect(sections).toHaveLength(1);
   expect(sections[0]!.entry).toMatchObject({ id: "llm-account", order: 12, locale: "settings.llm-account" });
+  const pluginConfigs = host.registered.filter((item) => item.slot === "plugins.bundle.config");
+  expect(pluginConfigs).toHaveLength(1);
+  expect(pluginConfigs[0]!.entry).toMatchObject({ key: "dsh-llm-account", locale: "settings.llm-account" });
   // 侧边栏卡片与中栏面板是**常驻注册**的（旧插件同形：门控是渲染决策，不是注册决策），
   // 两个行共享一份模块实例，所以各插槽条目恰好一次。
   const sidebar = host.registered.filter((item) => item.slot === "sidebar.footer.action");

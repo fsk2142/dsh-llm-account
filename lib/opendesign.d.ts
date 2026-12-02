@@ -45,7 +45,7 @@ declare module "@deepseek-ai/cordis" {
 export declare const name = "llm-opendesign";
 /** 本行需要的宿主服务：只声明 `llm`（设置与凭据按需现取，缺席时各自报错/降级）。 */
 export declare const inject: string[];
-/** provider 路由 id（施工单 §1，全局约束，不得更改）。 */
+/** provider 路由 id（全局约束，不得更改）。 */
 export declare const PROVIDER_ID = "opendesign";
 /**
  * 这一行的 Config：全部字段 volatile（改完立即生效、可经设置表单逐路径写入）。

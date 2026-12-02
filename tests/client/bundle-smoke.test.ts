@@ -83,6 +83,7 @@ it("真实 bundle：激活 + 再次激活（模拟刷新）都不抛，且设置
   // 之前这里是空数组 —— 模块级布尔守卫在第一次激活后就永不复位。
   const names = second.registered.map((entry: any) => entry["name"] ?? entry["key"]);
   expect(names).toContain("settings.section");
+  expect(names).toContain("plugins.bundle.config");
   expect(names).toContain("sidebar.footer.action");
   expect(names).toContain("main");
 

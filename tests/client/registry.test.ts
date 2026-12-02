@@ -96,22 +96,22 @@ describe("client plugin skeleton", () => {
       "llm-account-features",
     ]);
 
-    // Page: exactly ONE `settings.section`, even though both instances ran.
-    // The centre-column panel is registered the same way (once): both slots are
-    // resident for the bundle's lifetime, and the second instance reaches
-    // neither — the guards sit BEFORE `slots.inject`.
-    // Three registrations: the settings page, the usage dashboard, and the
-    // settings panel the dashboard's「转到设置」button opens (same page component,
-    // a second `main` entry keyed differently).
-    // 2026-10-18 起只有两条：侧边栏卡片 + 用量仪表盘（「转到设置」面板已去掉）。
-    expect(harness.register).toHaveBeenCalledTimes(2);
-    expect(harness.registrations).toHaveLength(2);
+    // Three registrations on `ctx.slots`: settings page, plugin detail quick config card,
+    // and the centre-column usage dashboard — each registered once even when apply runs twice.
+    expect(harness.register).toHaveBeenCalledTimes(3);
+    expect(harness.registrations).toHaveLength(3);
     const registration = harness.registrations[0]!;
     expect(registration.name).toBe("settings.section");
     expect(registration.id).toBe("llm-account");
     expect(registration.order).toBe(12);
     expect(registration.locale).toBe("settings.llm-account");
-    const panel = harness.registrations[1]!;
+    const pluginConfig = harness.registrations[1]!;
+    expect(pluginConfig.name).toBe("plugins.bundle.config");
+    expect(pluginConfig.key).toBe("dsh-llm-account");
+    expect(pluginConfig.locale).toBe("settings.llm-account");
+    expect(pluginConfig.inject).toBeTypeOf("function");
+    expect((pluginConfig.inject as () => { t: unknown })().t).toBeTypeOf("function");
+    const panel = harness.registrations[2]!;
     expect(panel.name).toBe("main");
     expect(panel.key).toBe("llm-account-dashboard");
     // Legacy call-site shape: `label` binds the locale namespace, `inject` is the
@@ -123,9 +123,10 @@ describe("client plugin skeleton", () => {
 
     // Only the first instance reached the slots: the guards sit BEFORE
     // `slots.inject`, so the second instance never touches them at all.
-    // 两条插槽注入：`settings.section` + `main` 的用量面板（「转到设置」面板已去掉）。
-    expect(harness.inject).toHaveBeenCalledTimes(2);
+    // 三条插槽注入：`settings.section` + `plugins.bundle.config` + `main` 用量面板。
+    expect(harness.inject).toHaveBeenCalledTimes(3);
     expect(harness.inject).toHaveBeenCalledWith("settings.section", expect.any(Function));
+    expect(harness.inject).toHaveBeenCalledWith("plugins.bundle.config", expect.any(Function));
     expect(harness.inject).toHaveBeenCalledWith("main", expect.any(Function));
 
     // The credentials service, by contrast, is armed by every instance: it rides

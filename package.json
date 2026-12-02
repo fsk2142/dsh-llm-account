@@ -1,9 +1,8 @@
 {
   "name": "dsh-llm-account",
   "version": "2.5.6",
-  "private": true,
   "type": "module",
-  "description": "DeepSeek Harness LLM provider plugin hosting the commandcode, dsh-opencode-go and opendesign routes behind a shared account core",
+  "description": "DeepSeek Harness 多厂商 LLM 账号与网关聚合插件（统一管理 Command Code / OpenCode Go / Open Design 网页登录、额度监控、账号轮换与用量统计）",
   "license": "MIT",
   "author": "fsk2142",
   "homepage": "https://github.com/fsk2142/dsh-llm-account#readme",
@@ -15,10 +14,13 @@
     "url": "https://github.com/fsk2142/dsh-llm-account/issues"
   },
   "keywords": [
+    "deepseek-harness",
     "dsh",
     "dsh-plugin",
+    "cordis",
     "llm",
     "provider",
+    "account",
     "commandcode",
     "opencode",
     "opendesign"
@@ -47,7 +49,8 @@
       "default": "./lib/client.js"
     },
     "./cordis.patch.yml": "./cordis.patch.yml",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg"
   },
   "files": [
     "lib",
@@ -71,6 +74,19 @@
     "dsh": ">=0.2.0-rc.2"
   },
   "dsh": {
+    "compatibility": {
+      "dsh": ">=0.2.2-rc.1 || >=0.2.2-0 || >=0.2.3-0 || >=0.2.4-0 || >=0.3.0-0 || >=1.0.0-0",
+      "dshReleases": {
+        "0.2.2-rc.1": "compatible",
+        "0.2.2-rc.2": "compatible",
+        "0.2.2-rc.3": "compatible",
+        "0.2.2-rc.4": "compatible",
+        "0.2.2-rc.5": "compatible",
+        "0.2.3-alpha.1": "compatible",
+        "0.2.3-alpha.2": "compatible",
+        "0.2.3-alpha.3": "compatible"
+      }
+    },
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
@@ -80,8 +96,10 @@
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-api-remotes"
-      ]
-    }
+      ],
+      "immediately": true
+    },
+    "icon": "./icon.svg"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.0.4 || ~4.0.5",
@@ -106,6 +124,9 @@
     "tsdown": "^0.23.1",
     "typescript": "^6.0.3",
     "vitest": "^5.0.4"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "packageManager": "pnpm@11.24.0"
 }

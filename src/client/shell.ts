@@ -1,19 +1,11 @@
 /**
- * The client seam layer — every unverified host call shape lives here and
- * nowhere else (plan Review Focus 5). When plan 1c measures the real host, only
- * this file changes.
+ * 客户端注册外壳：集中管理宿主插槽注册（`settings.section` / `plugins.bundle.config`）、
+ * 文案命名空间注册、厂商静态元数据与 `apply` 幂等守卫。
  *
- * Call shapes are mirrored from the legacy plugins' compiled client bundles:
- * - `settings.section` registration + `hooks` mapping factory:
- *   `@mars-sea/dsh-commandcode-provider/lib/client.js:7970-7977` (id `commandcode`,
- *   order 12, `label: () => ctx.locale.bind(ns)("nav")`, `inject: () => ({ hooks: {...} })`),
- *   `dsh-better-sidebar/lib/client.js:29695-29704`.
- * - nested service injection (`ctx.inject(["remote.credentials"], (remoteCtx) => ...)`
- *   then `remoteCtx.remote.credentials`): commandcode client, lines 7764-7765.
- * - dot-form service name in the top-level list (`"remote.session"`):
- *   `dsh-better-sidebar/lib/client.js:29451-29459`, whose comment records the
- *   failure mode: a missing inject entry throws
- *   `cannot get property "remote.session" without inject`.
+ * 宿主契约：
+ * - `settings.section`：id `llm-account`，order 12，`label: () => t("nav")`，`inject: () => ({ hooks: {} })`；
+ * - `plugins.bundle.config`：key `dsh-llm-account`，挂载于「插件 → dsh-llm-account」详情页；
+ * - `remote.credentials`：通过嵌套 `ctx.inject(["remote.credentials"], ...)` 激活，不列入顶层 `inject`。
  *
  * @module dsh-llm-account/src/client/shell
  */
@@ -27,11 +19,14 @@ export const PAGE_LOCALE_NS = "settings.llm-account";
 /** The single `settings.section` this package registers. */
 export const PAGE_ID = "llm-account";
 
-/**
- * Nav order for the unified page (legacy: commandcode 12, better-sidebar 100;
- * this page replaces commandcode's, so it keeps commandcode's slot).
- */
+/** Nav order for the unified page in host settings. */
 export const PAGE_ORDER = 12;
+
+/** 插件详情页快捷配置卡插槽名。 */
+export const PLUGIN_CONFIG_SLOT = "plugins.bundle.config";
+
+/** 插件详情页快捷配置卡的稳定 key（与包名一致）。 */
+export const PLUGIN_CONFIG_KEY = "dsh-llm-account";
 
 /**
  * The vendors this package hosts, with the generic field cards each one declares.
@@ -55,10 +50,9 @@ export const PAGE_ORDER = 12;
  *   `streamIdleTimeoutMs` (advanced) — 2026-10-18 新增的第三家；
  *   字段与默认值见 `docs/vendors.md` 的「命名与全局决定」。
  *
- * **No privacy group for either vendor** (Ruling 23): plan 1a deliberately left
- * `zdr` and `webSearch` out of the commandcode Config schema (see that entry's
- * module header), so there is no field to render and the group stays hidden. When
- * those fields arrive, declaring them here lights the card up with no page change.
+ * **No privacy group for either vendor**: `zdr` and `webSearch` are not declared
+ * in the commandcode Config schema, so no fields are rendered and the group stays
+ * hidden until those settings exist on the host side.
  *
  * `ns` values mirror `COMMAND_CODE_SETTINGS_NS` / `OPENCODE_SETTINGS_NS`, and
  * `providerId` mirrors `VendorId` (`src/core/adapter.ts`) — kept as literals
@@ -321,66 +315,51 @@ export const VENDORS: readonly VendorEntry[] = [
   },
 ];
 
-/** A slot registration as the host receives it (legacy: `{ name, id, order, label, locale, inject }`). */
+/** A `settings.section` registration as the host receives it. */
 export interface PageRegistration {
   name: string;
   id: string;
   order: number;
   label: () => string;
   locale: string;
-  /** The `hooks` mapping factory the page reads its data through (Task 4 fills the hooks in). */
+  /** The `hooks` mapping factory required by the host settings slot contract. */
   inject: () => { hooks: Record<string, unknown> };
 }
 
-/** Host slots service: `ctx.slots` (only the two call shapes this package uses). */
+/** A `plugins.bundle.config` registration as the host receives it. */
+export interface PluginConfigRegistration {
+  name: string;
+  key: string;
+  locale: string;
+  /** Supplies the bound `t` helper to the plugin detail config card. */
+  inject: () => { t: (key: string) => string };
+}
+
+/** Host slots service: `ctx.slots`. */
 export interface SlotsService {
   inject(slotName: string, callback: () => unknown): unknown;
-  register(registration: PageRegistration, component: PlaceholderComponent): unknown;
+  register(registration: PageRegistration | PluginConfigRegistration, component: unknown): unknown;
 }
 
 /** Host locale service: `ctx.locale`. */
 export interface LocaleService {
   /**
-   * Register one namespace's **per-locale dictionaries** and return the disposer.
-   *
-   * The payload is keyed by locale, and each dictionary holds the message keys:
-   * `@mars-sea/dsh-commandcode-provider/lib/client.js:7756-7763` is
-   * `ctx.locale.register("settings.commandcode", { zh, en })`, where `zh`/`en`
-   * are flat key→string maps. A flat `{ nav: "…" }` payload is therefore wrong:
-   * it registers a locale literally named `nav`, and `bind(ns)("nav")` has
-   * nothing to resolve.
-   *
-   * Alternative spelling, also installed on this machine:
-   * `dsh-better-sidebar/lib/client.js:29474-29475` calls the 3-arg form
-   * `register(ns, "zh", dict)` once per locale. Which one the 0.2.0 desktop host
-   * accepts is an unverified seam — plan 1c decides, and only this layer changes.
+   * Register one namespace's per-locale dictionaries (`{ zh, en }`) and return the disposer.
+   * Each locale maps flat message keys to strings; `bind(ns)(key)` resolves against the active locale.
    */
   register(namespace: string, dictionaries: Record<string, Record<string, string>>): unknown;
   bind(namespace: string): (key: string) => string;
 }
 
-/**
- * Host-provided module table: `register` receives the React component type Task 4
- * supplies. Until then the placeholder below stands in.
- */
+/** Fallback component when `applyShell` is driven without a page factory (unit tests). */
 type PlaceholderComponent = () => null;
-
-/**
- * React stand-in for the page component. Deliberately does not import
- * `react`: Task 4 replaces it with the real component, and an unused value
- * import would put React into the bundle's dependency list for nothing.
- */
 const PLACEHOLDER_PAGE: PlaceholderComponent = () => null;
 
-/** The client context surface this module touches. Everything else is unreachable by construction. */
+/** The client context surface this module touches. */
 export interface ClientShell {
   slots: SlotsService;
   locale: LocaleService;
-  /**
-   * The host Remote service. Listed because `index.ts` injects it, but read by
-   * nothing in Task 1 — the page's settings/credential reads (Task 4) are the
-   * first consumer, through the nested `remote.credentials` injection below.
-   */
+  /** Host remote service, consumed by `seams` and armed via nested `remote.credentials` injection. */
   remote: unknown;
   /** `ctx.effect(callback, label)`: runs `callback` in the plugin's scope and keeps its disposer. */
   effect(callback: () => unknown, label?: string): unknown;
@@ -388,30 +367,25 @@ export interface ClientShell {
   inject(serviceNames: readonly string[], callback: (scoped: ClientShell) => unknown): unknown;
 }
 
-/** `apply` invocations observed so far — the debug counter plan 1c reads. */
+/** `apply` invocations observed so far in this module instance. */
 let applyCountValue = 0;
 
 /**
- * 已经**在本轮激活里**注册过页面的宿主上下文。
+ * 已经在本轮激活里注册过设置页的宿主上下文。
  *
- * 为什么用 `WeakSet` 而不是布尔值、也不是「记住最后一个 ctx」：
- * - 布尔值永不复位 → 宿主刷新 / 重新激活后第二次 `apply` 直接 return，页面永久消失
- *   （2026-10-19 报障的根因）；
- * - 「记住最后一个 ctx」也不够：宿主可能同时持有多个 ctx（两行各一个），判重只在
- *   **同一个 ctx** 内成立。
- *
- * `WeakSet` 正好表达这个语义：同一个 ctx 只注册一次；换了新 ctx 自动视为未注册。
- * 用 WeakSet 而非 Set，是为了不让宿主上下文被我们长期持有（避免内存泄漏）。
+ * 使用 `WeakSet` 既保证同一 `ctx` 上多行 `apply` 只注册一次，又能在宿主重建上下文（刷新/热重载）
+ * 后自动重新注册且不泄漏旧上下文引用。
  */
 let pageRegisteredFor = new WeakSet<object>();
 
-/** 已经在本轮激活里注册过侧边栏卡片 / 中栏面板的宿主上下文（理由同 {@link pageRegisteredFor}）。 */
+/** 已经在本轮激活里注册过插件详情页快捷配置卡的宿主上下文。 */
+let pluginConfigRegisteredFor = new WeakSet<object>();
+
+/** 已经在本轮激活里注册过侧边栏卡片 / 中栏面板的宿主上下文。 */
 let sharedSurfacesRegisteredFor = new WeakSet<object>();
 
 /**
- * How many times the host called `apply` (assumption ② in
- * `docs/operations.md`). Read it from
- * the browser console (`dsh-llm-account`), or assert it here.
+ * How many times the host called `apply` in this module instance.
  * @returns the current count.
  */
 export function applyCount(): number {
@@ -419,123 +393,130 @@ export function applyCount(): number {
 }
 
 /**
- * Forget every client-side registration and reset the debug counter.
- *
- * Test isolation hook (the counter and the page guard are module state, so a
- * test that drives `apply` twice must start from a known state). Production code
- * never calls it — the host mounts the plugin once per page load.
+ * Forget every client-side registration guard and reset the `apply` counter (test isolation hook).
  */
 export function resetShell(): void {
   applyCountValue = 0;
+  pageRegisteredFor = new WeakSet<object>();
+  pluginConfigRegisteredFor = new WeakSet<object>();
+  sharedSurfacesRegisteredFor = new WeakSet<object>();
   resetRegistry();
 }
 
 /**
- * 注册页面时可注入的两件东西（由 `index.ts` 组合，避免本层依赖 `seams.ts`/`page.ts`）。
- *
- * 为什么用「工厂」而不是直接给组件：页面需要**宿主绑定的取词函数**（`ctx.locale.bind(ns)`），
- * 而它只有本层拿得到；`index.ts` 拿到 `t` 之后再去构造容器组件（`createConnectedPage`）。
- * 这样分层是单向的：`index` → `shell` → 宿主，`index` → `seams` → `page` → `page-state`。
+ * 注册页面与插槽时可注入的工厂与文案（由 `index.ts` 组合，保持 `shell` 不依赖 `seams`/`page`）。
  */
 export interface ApplyShellOptions {
-  /**
-   * 页面组件工厂：收到宿主的取词函数，返回要注册进 `settings.section` 的组件。
-   * 缺省用占位组件（返回 `null`）——那只是为了在没有页面实现时也能验证注册路径。
-   */
+  /** 页面组件工厂：收到宿主绑定的取词函数 `t`，返回注册进 `settings.section` 的组件。 */
   pageComponent?: (t: (key: string) => string) => unknown;
+  /** 插件详情页快捷配置卡工厂：收到 `t`，返回注册进 `plugins.bundle.config` 的组件。 */
+  pluginConfigComponent?: (t: (key: string) => string) => unknown;
   /** 页面文案字典（`{ zh, en }`）；缺省只有内置的 `nav`。 */
   copy?: Record<string, Record<string, string>>;
-  /**
-   * 侧边栏卡片与中栏面板的注册工厂（T8/T9 的常驻插槽）。
-   *
-   * **无条件、每个 bundle 一次**（与页面同样只有第一个实例注册）：插槽服务不返回注销句柄，
-   * 条件注册一旦开启就撤不下来，所以门控放在组件里按**已存储**的开关做（旧插件
-   * `CommandCodeFooterEntry` 的同一条判定）。两行各调一次 `apply` 也只注册一份。
-   *
-   */
+  /** 侧边栏卡片与中栏面板的常驻注册工厂（同一 `ctx` 只注册一次，门控在组件内部按开关执行）。 */
   sharedSurfaces?: (context: ClientShell, t: (key: string) => string) => void;
 }
 
 /**
- * The one client-plugin body. Runs once per mounted profile row.
- * @param rawContext - the client cordis context (typed narrowly on purpose: a
- *   seam reached for through an unmodeled property fails loudly).
- * @param options - page component factory and copy (see {@link ApplyShellOptions}).
+ * Client-plugin registration entry. Runs once per mounted profile row.
+ * @param rawContext - the client cordis context.
+ * @param options - page/config-card/surface factories and locale copy.
  */
 export function applyShell(rawContext: unknown, options: ApplyShellOptions = {}): void {
-  // The only structural cast in the client layer — the seam types above are our
-  // model of the host, and plan 1c is what turns them into measurements.
   const context = rawContext as ClientShell;
 
-  // 样式表注入（幂等：同 id 已存在就什么都不做），与旧插件同一形状（`lib/client.js:8809-8818`）。
-  // 幂等由 `data-plugin-css` 属性保证，两行各调一次也只注入一份。
+  // 样式表注入（幂等：同 id 已存在则跳过）。
   injectPluginCss(PAGE_CSS_ID, PAGE_CSS);
 
-  // Vendor metadata first: every instance records the package's vendors, so the
-  // registry is populated regardless of how many times `apply` runs.
   for (const vendor of VENDORS) registerVendor(vendor);
 
   applyCountValue += 1;
 
-  // Only the first instance registers the page, and the guard sits BEFORE
-  // `slots.inject`: the second instance never touches the page's slot at all.
+  // 三个插槽注册各自按宿主 `ctx` 做幂等守卫：三条 profile 行共享同一 ctx 时各只注册一次，
+  // 换新 ctx（刷新/重激活）时自动重新注册。
   registerPageOnce(context, options);
-
-  // 侧边栏卡片与中栏面板：同样只注册一次（守卫同形）。注册是**无条件**的 —— 门控在组件里
-  // 按已存储的开关做，见 {@link ApplyShellOptions.sharedSurfaces}。
+  registerPluginConfigOnce(context, options);
   registerSharedSurfacesOnce(context, options);
 
-  // The credentials service is armed through a NESTED injection, exactly as the
-  // legacy commandcode client does it (`lib/client.js:7764-7765`), not through
-  // the exported top-level `inject` list. The credential-reading work of Task 4+
-  // lives inside this callback; here it only proves the service is reachable.
+  // `remote.credentials` 走嵌套注入，不进顶层 `inject` 列表。
   context.inject(["remote.credentials"], () => undefined);
 }
 
-/**
- * 注册页面。
- *
- * **没有外层"只注册一次"的守卫**，这是 2026-10-19「刷新后设置页消失」的最终修法。
- *
- * 历史：这里原来有一个模块级布尔 `pageRegistered`，后来又改成"按上下文对象记"。
- * 两次都错在同一个前提上 —— 那个守卫想在 `apply` 层面去重，但**去重本来就该发生在
- * 注册内部**：`registerPage` 自己会先撤销上一条再注册（`registered?.()`），所以重复
- * 调用是幂等的、安全的。而外层守卫一旦判"已经注册过"，在宿主重建（刷新 / 重新激活）
- * 时就再也不会重新注册 —— 页面直接消失。
- *
- * 结论：让每次 `apply` 都走一遍幂等注册，比任何形式的"记住注册过"都正确。
- * @param context - 这次激活的宿主上下文。
- * @param options - 页面工厂与文案。
- */
+/** 在给定宿主上下文上注册 `settings.section`（同 `ctx` 幂等，失败不置位守卫以便重试）。 */
 function registerPageOnce(context: ClientShell, options: ApplyShellOptions): void {
   if (pageRegisteredFor.has(context)) return;
   try {
     registerPage(context, options);
     pageRegisteredFor.add(context);
   } catch (error) {
-    // 与两个插槽注册同样的处置（旧插件在 `main`/`sidebar.footer.action` 上就是这么做的）：
-    // 留一行错误继续走完 `apply` —— 后面的凭据注入与 applyCount 不该因为一次注册失败而丢掉。
-    // 失败时**不记录**这个 ctx：下一次还有机会。
     console.error("[dsh-llm-account] could not register the settings page:", error);
   }
 }
 
-/**
- * 侧边栏卡片与中栏面板（同样**不加外层守卫**，理由见 {@link registerPageOnce}）。
- *
- * `registerSharedSurfaces` 内部同样是「先撤销再注册」，所以重复调用幂等。
- * @param context - 这次激活的宿主上下文。
- * @param options - 注册工厂。
- */
+/** 在给定宿主上下文上注册 `plugins.bundle.config`（同 `ctx` 幂等，失败不置位守卫以便重试）。 */
+function registerPluginConfigOnce(context: ClientShell, options: ApplyShellOptions): void {
+  if (options.pluginConfigComponent === undefined) return;
+  if (pluginConfigRegisteredFor.has(context)) return;
+  try {
+    registerPluginConfig(context, options.pluginConfigComponent);
+    pluginConfigRegisteredFor.add(context);
+  } catch (error) {
+    console.error("[dsh-llm-account] could not register the plugin config card:", error);
+  }
+}
+
+/** 在给定宿主上下文上注册侧边栏卡片与中栏面板（同 `ctx` 幂等）。 */
 function registerSharedSurfacesOnce(context: ClientShell, options: ApplyShellOptions): void {
   if (sharedSurfacesRegisteredFor.has(context)) return;
   try {
     options.sharedSurfaces?.(context, context.locale.bind(PAGE_LOCALE_NS));
     sharedSurfacesRegisteredFor.add(context);
   } catch (error) {
-    // 与页面注册同样的处置：一次注册失败不该把整个客户端带走。
     console.error("[dsh-llm-account] could not register the sidebar card and the usage panel:", error);
   }
+}
+
+/**
+ * Register the `plugins.bundle.config` quick configuration card for `dsh-llm-account`.
+ * Disposes any prior entry on re-invocation so repeated slot announcements never duplicate the card.
+ */
+function registerPluginConfig(
+  context: ClientShell,
+  factory: (t: (key: string) => string) => unknown,
+): void {
+  const t = context.locale.bind(PAGE_LOCALE_NS);
+  const component = factory(t);
+  let registered: (() => void) | undefined;
+  context.effect(
+    () => () => {
+      registered?.();
+      registered = undefined;
+    },
+    "dsh-llm-account: plugin config card",
+  );
+  context.slots.inject(PLUGIN_CONFIG_SLOT, () => {
+    try {
+      registered?.();
+      registered = undefined;
+      const off = context.slots.register(
+        {
+          name: PLUGIN_CONFIG_SLOT,
+          key: PLUGIN_CONFIG_KEY,
+          locale: PAGE_LOCALE_NS,
+          inject: () => ({ t }),
+        },
+        component,
+      );
+      registered = typeof off === "function" ? (off as () => void) : undefined;
+      return off;
+    } catch (error) {
+      console.error(
+        "[dsh-llm-account] could not register the plugin config card (will retry on the next slot change):",
+        error,
+      );
+      return () => undefined;
+    }
+  });
 }
 
 

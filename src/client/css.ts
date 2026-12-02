@@ -220,7 +220,7 @@ export const PAGE_CSS = `
  *    「没挂任何档位类」的兜底，档位类永远压得过它。
  * 2. 每个档位类**各自都是完整按钮**：只挂一个也是这个形状。
  */
-:where(.dsl-root, .dsl-dashboard, .dsl-sidebar, .dsl-settings-panel) button,
+:where(.dsl-root, .dsl-dashboard, .dsl-sidebar, .dsl-settings-panel, .dsl-config-card) button,
 .dsl-button-primary, .dsl-button-secondary, .dsl-button-ghost, .dsl-button-danger,
 .dsl-button-sm, .dsl-icon, .dsl-item {
   display: inline-flex; flex-direction: row; align-items: center; justify-content: center; gap: 6px;
@@ -230,17 +230,17 @@ export const PAGE_CSS = `
   line-height: 20px; letter-spacing: normal; text-align: center; text-wrap: nowrap;
   cursor: pointer; transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
   -webkit-appearance: none; appearance: none; }
-:where(.dsl-root, .dsl-dashboard, .dsl-sidebar, .dsl-settings-panel) button svg,
+:where(.dsl-root, .dsl-dashboard, .dsl-sidebar, .dsl-settings-panel, .dsl-config-card) button svg,
 .dsl-button-primary svg, .dsl-button-secondary svg, .dsl-button-ghost svg,
 .dsl-button-danger svg, .dsl-button-sm svg, .dsl-icon svg, .dsl-item svg {
   flex: none; width: 16px; height: 16px; }
-:where(.dsl-root, .dsl-dashboard, .dsl-sidebar, .dsl-settings-panel) button:focus-visible,
+:where(.dsl-root, .dsl-dashboard, .dsl-sidebar, .dsl-settings-panel, .dsl-config-card) button:focus-visible,
 .dsl-button-primary:focus-visible, .dsl-button-secondary:focus-visible,
 .dsl-button-ghost:focus-visible, .dsl-button-danger:focus-visible, .dsl-button-sm:focus-visible,
 .dsl-icon:focus-visible, .dsl-item:focus-visible {
   outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 1px; }
-:where(.dsl-root, .dsl-dashboard, .dsl-sidebar, .dsl-settings-panel) button:disabled { cursor: not-allowed; }
+:where(.dsl-root, .dsl-dashboard, .dsl-sidebar, .dsl-settings-panel, .dsl-config-card) button:disabled { cursor: not-allowed; }
 .dsl-button-primary { background: var(--dsw-alias-button-primary-fill);
   color: var(--dsw-alias-label-primary-foreground); }
 .dsl-button-primary:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover); }
@@ -637,6 +637,33 @@ export const PAGE_CSS = `
   color: var(--dsw-alias-label-secondary); }
 .dsl-drift-notice-reload { border: 0; background: var(--dsw-alias-button-primary-fill);
   color: var(--dsw-alias-button-primary-foreground, var(--dsw-alias-label-primary)); }
+
+/* ═══ 插件详情页快捷配置卡（plugins.bundle.config） ═══
+ * 发丝线分隔设置行：左侧粗体标题 + 11.5px 副说明，右侧紧凑控件/状态徽章；
+ * 全量使用宿主 --dsw-alias-* 变量以无缝适配深浅主题。 */
+.dsl-config-card { font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary); }
+.dsl-config-row { display: flex; flex-direction: row; align-items: center; justify-content: space-between;
+  gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+.dsl-config-row:last-child { border-bottom: none; }
+.dsl-config-row-text { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; min-width: 0; }
+.dsl-config-row-title { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  font-size: 13px; line-height: 20px; font-weight: 600; color: var(--dsw-alias-label-primary); }
+.dsl-config-row-desc { font-size: 11.5px; line-height: 17px; color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere; }
+.dsl-config-row-actions { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end;
+  gap: 6px; flex: none; }
+.dsl-config-badge { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+  border: .5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; font-weight: 500;
+  text-wrap: nowrap; }
+.dsl-config-badge-success { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+  border: .5px solid var(--dsw-alias-state-success-primary); background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-state-success-primary); font-size: 11.5px; line-height: 16px; font-weight: 500;
+  text-wrap: nowrap; }
+.dsl-config-badge-accent { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
+  color: var(--dsw-alias-state-business-primary); font-size: 11px; line-height: 16px; font-weight: 600;
+  text-wrap: nowrap; }
 `;
 
 /** 各元素用到的类名（渲染层与样式表共用的唯一来源，避免两边写错字）。 */
@@ -748,6 +775,15 @@ export const CSS_CLASS = {
   sidebarVendor: "dsl-sidebar-vendor",
   sidebarPlan: "dsl-sidebar-plan",
   dashboard: "dsl-dashboard",
+  configCard: "dsl-config-card",
+  configRow: "dsl-config-row",
+  configRowText: "dsl-config-row-text",
+  configRowTitle: "dsl-config-row-title",
+  configRowDesc: "dsl-config-row-desc",
+  configRowActions: "dsl-config-row-actions",
+  configBadge: "dsl-config-badge",
+  configBadgeSuccess: "dsl-config-badge-success",
+  configBadgeAccent: "dsl-config-badge-accent",
 } as const;
 
 /** 本模块用到的 DOM 形状（只读 + 建标签 + 挂载/移除）。 */
